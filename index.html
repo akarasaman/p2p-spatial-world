@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版3（再生診断＋テストボタン）</div>
+  <div id="version">合成音声 版4（再生中は相手音声を下げる）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -331,8 +331,21 @@
         || speechSynthesis.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
       if (voice) utterance.voice = voice;
       window.__currentUtterance = utterance; // GCで消えて喋らない問題の回避
-      utterance.onstart = () => addLog(`合成音声を再生中: 「${text}」`);
-      utterance.onerror = (event) => addLog(`合成音声エラー: ${event.error || '不明'}`);
+      const restoreGain = () => {
+        if (masterGain) masterGain.gain.value = globalMuted ? 0 : 1;
+      };
+      utterance.onstart = () => {
+        addLog(`合成音声を再生中: 「${text}」`);
+        // 喋っている間は相手の音声を下げて、回り込みのゴワゴワを防ぐ
+        if (masterGain) masterGain.gain.value = 0.05;
+      };
+      utterance.onend = restoreGain;
+      utterance.onerror = (event) => {
+        addLog(`合成音声エラー: ${event.error || '不明'}`);
+        restoreGain();
+      };
+      setTimeout(restoreGain, 15000);
+      speechSynthesis.cancel(); // 前の読み上げと重ならないように
       if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.speak(utterance);
       setTimeout(() => {
