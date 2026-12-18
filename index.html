@@ -28,6 +28,17 @@
     -webkit-tap-highlight-color: transparent;
   }
   #glowButton:active { transform: scale(0.96); }
+  .controls { margin-top: 12px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .controls button {
+    font-size: 15px;
+    padding: 10px 18px;
+    border: 1px solid #ccc;
+    border-radius: 999px;
+    background: #fff;
+    cursor: pointer;
+  }
+  .controls button:disabled { opacity: 0.4; }
+  #peers button { margin-left: 8px; }
   #stats { margin: 12px 0 4px; }
   #peers {
     list-style: none;
@@ -49,6 +60,11 @@
   <h3>部屋: 0#1 空間レーダー試作</h3>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
+  <div class="controls">
+    <button id="audioButton" type="button">音声開始</button>
+    <button id="micButton" type="button" disabled>マイクOFF</button>
+    <button id="muteAllButton" type="button" disabled>全体ミュート</button>
+  </div>
   <div id="stats">接続待機中...</div>
   <ul id="peers"></ul>
   <div id="log"></div>
@@ -60,6 +76,9 @@
     const statsEl = document.getElementById('stats');
     const peersEl = document.getElementById('peers');
     const glowButton = document.getElementById('glowButton');
+    const audioButton = document.getElementById('audioButton');
+    const micButton = document.getElementById('micButton');
+    const muteAllButton = document.getElementById('muteAllButton');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -160,12 +179,92 @@
       render();
     });
 
+    // 音声: 相手ごとにHRTF定位＋距離減衰。方向と距離はレーダーと同じ値を使う
+    let audioCtx = null;
+    let masterGain = null;
+    let micStream = null;
+    let globalMuted = false;
+    const peerAudio = new Map(); // userId -> {source, panner, gain}
+    const pendingStreams = new Map(); // 音声開始前に届いた相手のストリーム
+    const mutedPeers = new Set();
+
+    const attachPeerAudio = (userId, stream) => {
+      if (!audioCtx || peerAudio.has(userId)) return;
+      const source = audioCtx.createMediaStreamSource(stream);
+      const panner = audioCtx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1;
+      panner.rolloffFactor = 1;
+      panner.maxDistance = 40;
+      const gain = audioCtx.createGain();
+      gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
+      source.connect(panner).connect(gain).connect(masterGain);
+      peerAudio.set(userId, { source, panner, gain });
+      addLog(`相手(${peers.get(userId)?.number ?? userId.slice(0, 5)})の音声を受信`);
+    };
+
+    room.onPeerStream((stream, { userId }) => {
+      if (audioCtx) attachPeerAudio(userId, stream);
+      else pendingStreams.set(userId, stream);
+    });
+
+    audioButton.addEventListener('click', async () => {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        masterGain = audioCtx.createGain();
+        masterGain.connect(audioCtx.destination);
+        for (const [userId, stream] of pendingStreams) attachPeerAudio(userId, stream);
+        pendingStreams.clear();
+      }
+      await audioCtx.resume();
+      audioButton.textContent = '音声開始済み';
+      audioButton.disabled = true;
+      muteAllButton.disabled = false;
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        await room.addStream(micStream);
+        micButton.disabled = false;
+        micButton.textContent = 'マイクOFFにする';
+        addLog('マイク音声を送信中（ハウリング防止にイヤホン推奨）');
+      } catch {
+        addLog('マイクが使えませんでした（聞く専用で継続）');
+      }
+      render();
+    });
+
+    micButton.addEventListener('click', () => {
+      if (!micStream) return;
+      const track = micStream.getAudioTracks()[0];
+      track.enabled = !track.enabled;
+      micButton.textContent = track.enabled ? 'マイクOFFにする' : 'マイクONにする';
+    });
+
+    muteAllButton.addEventListener('click', () => {
+      globalMuted = !globalMuted;
+      if (masterGain) masterGain.gain.value = globalMuted ? 0 : 1;
+      muteAllButton.textContent = globalMuted ? '全体ミュート解除' : '全体ミュート';
+    });
+
+    peersEl.addEventListener('click', (event) => {
+      const userId = event.target.dataset?.muteUserId;
+      if (!userId) return;
+      if (mutedPeers.has(userId)) mutedPeers.delete(userId);
+      else mutedPeers.add(userId);
+      const node = peerAudio.get(userId);
+      if (node) node.gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
+      render();
+    });
+
     // RTT測定: 相手ごとにpingを送り、平滑化して距離に換算する
     ping.onMessage((data, { userId }) => {
       pong.send(data, { target: userId });
     });
     pong.onMessage((data, { userId }) => {
       const rtt = performance.now() - data.time;
+      if (rtt > 1000) return; // 背景タブ等で遅れた測定は捨てる（距離の暴走防止）
       const peer = peers.get(userId) || {};
       peer.rttEma = peer.rttEma == null ? rtt : peer.rttEma * 0.7 + rtt * 0.3;
       peer.distance = 0.17 * peer.rttEma; // 音速340m/s換算
@@ -183,6 +282,7 @@
       if (!peers.has(userId)) peers.set(userId, {});
       addLog(`接続成功！相手ID: ${userId}`);
       announce(userId);
+      if (micStream) room.addStream(micStream, { target: userId });
       ping.send({ time: performance.now() }, { target: userId });
       render();
     });
@@ -190,6 +290,15 @@
       const peer = peers.get(userId);
       addLog(`切断: ${peer?.number ?? userId}`);
       peers.delete(userId);
+      pendingStreams.delete(userId);
+      mutedPeers.delete(userId);
+      const node = peerAudio.get(userId);
+      if (node) {
+        node.source.disconnect();
+        node.panner.disconnect();
+        node.gain.disconnect();
+        peerAudio.delete(userId);
+      }
       render();
     });
 
@@ -272,9 +381,30 @@
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
             `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°`;
+          const muteButton = document.createElement('button');
+          muteButton.type = 'button';
+          muteButton.dataset.muteUserId = userId;
+          muteButton.textContent = mutedPeers.has(userId) ? 'ミュート解除' : 'ミュート';
+          li.appendChild(muteButton);
           return li;
         })
       );
+
+      // 音声定位をレーダーと同じ方向・距離に追従させる
+      if (audioCtx) {
+        for (const [userId, node] of peerAudio) {
+          const peer = peers.get(userId);
+          if (!peer || peer.distance == null) continue;
+          const a = angleOf(userId, peer);
+          const d = Math.min(Math.max(peer.distance, 0.5), 40);
+          const x = Math.cos(a) * d;
+          const z = Math.sin(a) * d;
+          const t = audioCtx.currentTime;
+          node.panner.positionX.setTargetAtTime(x, t, 0.1);
+          node.panner.positionY.setTargetAtTime(0, t, 0.1);
+          node.panner.positionZ.setTargetAtTime(z, t, 0.1);
+        }
+      }
     }
     setInterval(render, 500);
     render();
