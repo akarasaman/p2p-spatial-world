@@ -206,7 +206,13 @@
       const gain = audioCtx.createGain();
       gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
       source.connect(analyser).connect(panner).connect(gain).connect(masterGain);
-      peerAudio.set(userId, { source, analyser, panner, gain, lastVoiceAt: 0 });
+      // WebRTCの音声をWeb Audioで鳴らすには、無音のaudio要素にも流す必要があるブラウザがある
+      const sink = new Audio();
+      sink.srcObject = stream;
+      sink.muted = true;
+      sink.playsInline = true;
+      sink.play().catch(() => {});
+      peerAudio.set(userId, { source, analyser, panner, gain, sink, lastVoiceAt: 0 });
       addLog(`相手(${peers.get(userId)?.number ?? userId.slice(0, 5)})の音声を受信`);
     };
 
@@ -220,7 +226,9 @@
         let sum = 0;
         for (const v of voiceBuffer) sum += v * v;
         const rms = Math.sqrt(sum / voiceBuffer.length);
-        if (rms > 0.02 && now - node.lastVoiceAt > 4000) {
+        const peerState = peers.get(userId);
+        if (peerState) peerState.levelRms = Math.max(rms, (peerState.levelRms || 0) * 0.9);
+        if (rms > 0.01 && now - node.lastVoiceAt > 4000) {
           node.lastVoiceAt = now;
           const peer = peers.get(userId);
           if (peer) peer.glowUntil = now + 900;
@@ -330,6 +338,7 @@
         node.analyser.disconnect();
         node.panner.disconnect();
         node.gain.disconnect();
+        if (node.sink) node.sink.srcObject = null;
         peerAudio.delete(userId);
       }
       render();
@@ -413,7 +422,8 @@
           const deg = Math.round(((angleOf(userId, p) * 180) / Math.PI + 360) % 360);
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
-            `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°`;
+            `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°` +
+            ` 音量レベル ${(p.levelRms || 0).toFixed(3)}`;
           const muteButton = document.createElement('button');
           muteButton.type = 'button';
           muteButton.dataset.muteUserId = userId;
