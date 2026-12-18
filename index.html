@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版（距離帯・入室管理・最適化・音声レイヤー・合成音声）</div>
+  <div id="version">合成音声 版2（自分も聞くは任意・既定OFF）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -110,6 +110,7 @@
     <label>声 <select id="voiceSelect"><option value="">既定の声</option></select></label>
     <label>速さ <input id="speechRate" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
     <label>高さ <input id="speechPitch" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
+    <label><input id="speechSelf" type="checkbox"> 自分も聞く</label>
   </div>
   <div id="micMeterLabel">マイクレベル: 未開始</div>
   <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
@@ -141,6 +142,7 @@
     const voiceSelect = document.getElementById('voiceSelect');
     const speechRate = document.getElementById('speechRate');
     const speechPitch = document.getElementById('speechPitch');
+    const speechSelf = document.getElementById('speechSelf');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -340,7 +342,7 @@
       };
       speech.send(data);
       addLog(`合成音声を送信: 「${text}」`);
-      speakText(text, data); // 自分にも聞こえるように
+      if (speechSelf.checked) speakText(text, data); // 既定は送るだけ（同じ端末で二重に鳴るのを防ぐ）
       speechText.value = '';
     };
     speechButton.addEventListener('click', sendSpeech);
