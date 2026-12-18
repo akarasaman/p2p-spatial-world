@@ -91,6 +91,7 @@
     <button id="audioButton" type="button">音声開始</button>
     <button id="micButton" type="button" disabled>マイクOFF</button>
     <button id="muteAllButton" type="button" disabled>全体ミュート</button>
+    <button id="testToneButton" type="button">テスト音声を流す</button>
   </div>
   <div id="micMeterLabel">マイクレベル: 未開始</div>
   <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
@@ -110,6 +111,7 @@
     const muteAllButton = document.getElementById('muteAllButton');
     const micMeterLabel = document.getElementById('micMeterLabel');
     const micMeterFill = document.getElementById('micMeterFill');
+    const testToneButton = document.getElementById('testToneButton');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -219,6 +221,11 @@
     let masterGain = null;
     let micStream = null;
     let micAnalyser = null;
+    let sendDest = null; // マイク＋テスト音声を混ぜて送る先
+    let streamSent = false;
+    let testOsc = null;
+    let testGain = null;
+    let testTimer = null;
     let globalMuted = false;
     const peerAudio = new Map(); // userId -> {source, panner, gain}
     const pendingStreams = new Map(); // 音声開始前に届いた相手のストリーム
@@ -308,17 +315,26 @@
       else pendingStreams.set(userId, stream);
     });
 
-    audioButton.addEventListener('click', async () => {
+    const ensureAudio = async () => {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         masterGain = audioCtx.createGain();
         masterGain.connect(audioCtx.destination);
+        sendDest = audioCtx.createMediaStreamDestination();
         for (const [userId, stream] of pendingStreams) attachPeerAudio(userId, stream);
         pendingStreams.clear();
+        audioCtx.onstatechange = () => addLog(`AudioContext: ${audioCtx.state}`);
       }
       await audioCtx.resume();
+      if (!streamSent) {
+        streamSent = true;
+        await room.addStream(sendDest.stream, { metadata: { type: 'voice' } });
+      }
+    };
+
+    audioButton.addEventListener('click', async () => {
+      await ensureAudio();
       addLog(`AudioContext: ${audioCtx.state}`);
-      audioCtx.onstatechange = () => addLog(`AudioContext: ${audioCtx.state}`);
       audioButton.textContent = '音声開始済み';
       audioButton.disabled = true;
       muteAllButton.disabled = false;
@@ -328,8 +344,9 @@
         });
         micAnalyser = audioCtx.createAnalyser();
         micAnalyser.fftSize = 512;
-        audioCtx.createMediaStreamSource(micStream).connect(micAnalyser);
-        await room.addStream(micStream);
+        const micSource = audioCtx.createMediaStreamSource(micStream);
+        micSource.connect(micAnalyser);
+        micSource.connect(sendDest);
         micButton.disabled = false;
         micButton.textContent = 'マイクOFFにする';
         const micTrack = micStream.getAudioTracks()[0];
@@ -341,6 +358,40 @@
         addLog('マイクが使えませんでした（聞く専用で継続）');
       }
       render();
+    });
+
+    // テスト音声: 440Hzのビープを繰り返し相手へ流す（マイクなしでも音声経路を検証できる）
+    testToneButton.addEventListener('click', async () => {
+      await ensureAudio();
+      if (testOsc) {
+        clearInterval(testTimer);
+        testOsc.stop();
+        testOsc = null;
+        testToneButton.textContent = 'テスト音声を流す';
+        addLog('テスト音声を停止');
+        return;
+      }
+      testOsc = audioCtx.createOscillator();
+      testOsc.type = 'sine';
+      testOsc.frequency.value = 440;
+      testGain = audioCtx.createGain();
+      testGain.gain.value = 0;
+      testOsc.connect(testGain).connect(sendDest);
+      testOsc.start();
+      const beep = () => {
+        const t = audioCtx.currentTime;
+        testGain.gain.cancelScheduledValues(t);
+        testGain.gain.setValueAtTime(0.2, t);
+        testGain.gain.setValueAtTime(0.2, t + 0.3);
+        testGain.gain.setValueAtTime(0, t + 0.35);
+        testGain.gain.setValueAtTime(0.2, t + 0.55);
+        testGain.gain.setValueAtTime(0.2, t + 0.85);
+        testGain.gain.setValueAtTime(0, t + 0.9);
+      };
+      beep();
+      testTimer = setInterval(beep, 2000);
+      testToneButton.textContent = 'テスト音声を止める';
+      addLog('テスト音声を送信中（440Hzビープ×2を2秒ごと）');
     });
 
     micButton.addEventListener('click', () => {
@@ -390,7 +441,9 @@
       if (!peers.has(userId)) peers.set(userId, {});
       addLog(`接続成功！相手ID: ${userId}`);
       announce(userId);
-      if (micStream) room.addStream(micStream, { target: userId });
+      if (streamSent && sendDest) {
+        room.addStream(sendDest.stream, { target: userId, metadata: { type: 'voice' } });
+      }
       ping.send({ time: performance.now() }, { target: userId });
       render();
     });
