@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版6（音声開始ではマイクを使わない）</div>
+  <div id="version">合成音声 版7（送るときだけ音声ストリーム）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -539,7 +539,10 @@
         audioCtx.onstatechange = () => addLog(`AudioContext: ${audioCtx.state}`);
       }
       await audioCtx.resume();
-      if (!streamSent) {
+      // 聞く専用の間は音声ストリームを送らない（相手側で合成音声がゴワゴワするのを防ぐ）
+    };
+    const sendStreamOnce = async () => {
+      if (!streamSent && sendDest) {
         streamSent = true;
         await room.addStream(sendDest.stream, { metadata: { type: 'voice' } });
       }
@@ -577,6 +580,7 @@
         micSource = audioCtx.createMediaStreamSource(micStream);
         micSource.connect(micAnalyser);
         micSource.connect(sendDest);
+        await sendStreamOnce();
         micButton.disabled = false;
         const micTrack = micStream.getAudioTracks()[0];
         if (micTrack) micTrack.enabled = enable;
@@ -717,6 +721,7 @@
       testGain = audioCtx.createGain();
       testGain.gain.value = 0;
       testOsc.connect(testGain).connect(sendDest);
+      await sendStreamOnce();
       testOsc.start();
       const beep = () => {
         const t = audioCtx.currentTime;
