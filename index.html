@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">仕様実装 版（距離帯・入室管理・最適化・音声レイヤー）</div>
+  <div id="version">合成音声 版（距離帯・入室管理・最適化・音声レイヤー・合成音声）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -102,6 +102,15 @@
     <input id="bandFar" type="number" min="2" max="40" value="15" style="width:3.5em">m以内</label>
   </div>
   <div id="optimizeResult"></div>
+  <div class="controls">
+    <input id="speechText" type="text" maxlength="100" placeholder="合成音声で送る文字" style="font-size:15px;padding:10px;border:1px solid #ccc;border-radius:999px;width:min(60vw,280px)">
+    <button id="speechButton" type="button">声で送る</button>
+  </div>
+  <div class="controls">
+    <label>声 <select id="voiceSelect"><option value="">既定の声</option></select></label>
+    <label>速さ <input id="speechRate" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
+    <label>高さ <input id="speechPitch" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
+  </div>
   <div id="micMeterLabel">マイクレベル: 未開始</div>
   <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
   <div id="stats">接続待機中...</div>
@@ -127,6 +136,11 @@
     const micSelect = document.getElementById('micSelect');
     const bandNearInput = document.getElementById('bandNear');
     const bandFarInput = document.getElementById('bandFar');
+    const speechText = document.getElementById('speechText');
+    const speechButton = document.getElementById('speechButton');
+    const voiceSelect = document.getElementById('voiceSelect');
+    const speechRate = document.getElementById('speechRate');
+    const speechPitch = document.getElementById('speechPitch');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -168,6 +182,7 @@
     const glow = room.makeAction('glow');
     const profile = room.makeAction('profile');
     const tone = room.makeAction('tone');
+    const speech = room.makeAction('speech');
 
     const announce = (target) => {
       if (selfNumber === null) return;
@@ -278,6 +293,78 @@
       gain.gain.setValueAtTime(0, t + 0.75);
       osc.start(t);
       osc.stop(t + 0.8);
+    });
+
+    // 合成音声: 文字を送り、受け取った側で読み上げる。音量はその人の距離で減衰する
+    // （speechSynthesisはWeb Audioに通せないため、方向の定位はできない。距離の音量差で表す）
+    const refreshVoices = () => {
+      const voices = speechSynthesis.getVoices()
+        .filter((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
+      const current = voiceSelect.value;
+      voiceSelect.replaceChildren(
+        Object.assign(document.createElement('option'), { value: '', textContent: '既定の声' }),
+        ...voices.map((v) => Object.assign(document.createElement('option'), {
+          value: v.name, textContent: v.name,
+        }))
+      );
+      if (current) voiceSelect.value = current;
+    };
+    if ('speechSynthesis' in window) {
+      refreshVoices();
+      speechSynthesis.onvoiceschanged = refreshVoices;
+    }
+    const speakText = (text, { rate = 1, pitch = 1, voiceName = '', volume = 1 } = {}) => {
+      if (!('speechSynthesis' in window)) {
+        addLog('このブラウザは合成音声に対応していません');
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'ja-JP';
+      utterance.rate = rate;
+      utterance.pitch = pitch;
+      utterance.volume = Math.min(Math.max(volume, 0.05), 1);
+      const voice = speechSynthesis.getVoices().find((v) => v.name === voiceName)
+        || speechSynthesis.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
+      if (voice) utterance.voice = voice;
+      speechSynthesis.resume();
+      speechSynthesis.speak(utterance);
+    };
+    const sendSpeech = () => {
+      const text = speechText.value.trim().slice(0, 100);
+      if (!text) return;
+      const data = {
+        text,
+        rate: Number(speechRate.value),
+        pitch: Number(speechPitch.value),
+        voiceName: voiceSelect.value,
+      };
+      speech.send(data);
+      addLog(`合成音声を送信: 「${text}」`);
+      speakText(text, data); // 自分にも聞こえるように
+      speechText.value = '';
+    };
+    speechButton.addEventListener('click', sendSpeech);
+    speechText.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') sendSpeech();
+    });
+    speech.onMessage((data, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
+      const peer = peers.get(userId);
+      const text = String(data.text || '').slice(0, 100);
+      if (!text) return;
+      const distance = peer?.distance ?? 5;
+      const volume = 1 / (1 + distance / 5); // 近い人は大きく、遠い人は小さく
+      addLog(
+        `相手(${peer?.number ?? userId.slice(0, 5)})の合成音声` +
+        `（${distance.toFixed(1)}m / 音量${volume.toFixed(2)}）: 「${text}」`
+      );
+      if (peer) {
+        peer.glowUntil = performance.now() + 1200;
+        peers.set(userId, peer);
+      }
+      flash();
+      speakText(text, { ...data, volume });
+      render();
     });
 
     // 音声: 相手ごとにHRTF定位＋距離減衰。方向と距離はレーダーと同じ値を使う
