@@ -85,6 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
+  <div id="version">テスト音声＋音声検出 版</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -286,29 +287,60 @@
           ? 'マイクレベル: OFF'
           : `マイクレベル: ${micRms.toFixed(3)}${micRms > 0.01 ? '（拾ってる）' : ''}`;
       }
-      const now = performance.now();
       for (const [userId, node] of peerAudio) {
         node.analyser.getFloatTimeDomainData(voiceBuffer);
         let sum = 0;
         for (const v of voiceBuffer) sum += v * v;
         const rms = Math.sqrt(sum / voiceBuffer.length);
-        const peerState = peers.get(userId);
-        if (peerState) peerState.levelRms = Math.max(rms, (peerState.levelRms || 0) * 0.9);
-        if (rms > 0.01 && now - node.lastVoiceAt > 4000) {
-          node.lastVoiceAt = now;
-          const peer = peers.get(userId);
-          if (peer) peer.glowUntil = now + 900;
-          addLog(
-            `相手(${peer?.number ?? userId.slice(0, 5)})の音声を検出` +
-            `（レベル${rms.toFixed(3)}）→2回発光`
-          );
-          flashTwice();
-          glow.send({ time: Date.now() });
-          setTimeout(() => glow.send({ time: Date.now() }), 400);
-          render();
-        }
+        notePeerLevel(userId, rms);
       }
     }, 100);
+
+    // 音声検出の共通処理（Analyser経由でもWebRTC統計経由でもここに集約）
+    function notePeerLevel(userId, level) {
+      const peer = peers.get(userId) || {};
+      peer.levelRms = Math.max(level, (peer.levelRms || 0) * 0.9);
+      peers.set(userId, peer);
+      const now = performance.now();
+      if (level > 0.01 && now - (peer.lastVoiceAt || 0) > 4000) {
+        peer.lastVoiceAt = now;
+        peer.glowUntil = now + 900;
+        addLog(
+          `相手(${peer.number ?? userId.slice(0, 5)})の音声を検出` +
+          `（レベル${level.toFixed(3)}）→2回発光`
+        );
+        flashTwice();
+        glow.send({ time: Date.now() });
+        setTimeout(() => glow.send({ time: Date.now() }), 400);
+        render();
+      }
+    }
+
+    // AudioContextが止まっていても検出できるよう、WebRTC統計のaudioLevelも見る
+    setInterval(async () => {
+      let pcs;
+      try { pcs = room.getPeers(); } catch { return; }
+      for (const [userId, pc] of Object.entries(pcs || {})) {
+        if (!pc || typeof pc.getStats !== 'function') continue;
+        try {
+          const report = await pc.getStats();
+          report.forEach((stat) => {
+            if (
+              stat.type === 'inbound-rtp' &&
+              (stat.kind === 'audio' || stat.mediaType === 'audio') &&
+              typeof stat.audioLevel === 'number'
+            ) {
+              notePeerLevel(userId, stat.audioLevel);
+            }
+          });
+        } catch { /* 統計が取れない相手は無視 */ }
+      }
+    }, 500);
+
+    // 画面を触ったらAudioContext再開を試みる（iOSの自動停止対策）
+    document.addEventListener('pointerdown', () => {
+      if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+    });
 
     room.onPeerStream((stream, { userId }) => {
       if (audioCtx) attachPeerAudio(userId, stream);
