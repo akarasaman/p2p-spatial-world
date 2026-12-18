@@ -4,16 +4,74 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>P2P 初期通信テスト</title>
+<style>
+  body {
+    font-family: sans-serif;
+    text-align: center;
+    transition: background-color 0.15s ease-out;
+  }
+  #orb {
+    width: 160px;
+    height: 160px;
+    margin: 32px auto 16px;
+    border-radius: 50%;
+    background: radial-gradient(circle, #fff8d6 0%, #ffe27a 55%, #f5b301 100%);
+    box-shadow: 0 0 24px 6px rgba(245, 179, 1, 0.45);
+    opacity: 0.35;
+    transition: opacity 0.15s ease-out, box-shadow 0.15s ease-out, transform 0.15s ease-out;
+  }
+  #orb.glowing {
+    opacity: 1;
+    transform: scale(1.12);
+    box-shadow: 0 0 90px 45px rgba(255, 210, 63, 0.95);
+  }
+  body.glowing {
+    background-color: #fff3b0;
+  }
+  #glowButton {
+    font-size: 20px;
+    padding: 14px 44px;
+    border: none;
+    border-radius: 999px;
+    background: #f5b301;
+    color: #fff;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #glowButton:active {
+    transform: scale(0.96);
+  }
+  #log {
+    margin-top: 24px;
+    text-align: left;
+  }
+</style>
 </head>
 <body>
   <h3>部屋: 0#1 自動接続＆距離計測テスト</h3>
+  <div id="orb"></div>
+  <button id="glowButton" type="button">発光</button>
   <div id="log">接続待機中...（別タブやスマホで同じページを開くと自動で繋がります）</div>
 
   <script type="module">
     import { joinRoom } from 'https://esm.run/trystero';
 
     const logEl = document.getElementById('log');
+    const orbEl = document.getElementById('orb');
+    const glowButton = document.getElementById('glowButton');
     const addLog = (msg) => { logEl.innerHTML += `<br>${msg}`; };
+
+    // 発光: 球と画面全体を約0.8秒光らせる（連続で押しても再点灯する）
+    let glowTimer = null;
+    const flash = () => {
+      orbEl.classList.add('glowing');
+      document.body.classList.add('glowing');
+      clearTimeout(glowTimer);
+      glowTimer = setTimeout(() => {
+        orbEl.classList.remove('glowing');
+        document.body.classList.remove('glowing');
+      }, 800);
+    };
 
     // 1. アプリ名と部屋番号（0#1〜0#100）を指定するだけで自動接続開始
     // identity: 'none' で、同一ブラウザの別タブでも別ピアとして扱う（初期テスト用）
@@ -25,6 +83,20 @@
     // DataChannel用の送受信アクションを作成
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
+    const glow = room.makeAction('glow');
+
+    // ボタンを押したら自分が発光し、相手にも発光を伝える
+    glowButton.addEventListener('click', () => {
+      flash();
+      addLog('発光した');
+      glow.send({ time: Date.now() });
+    });
+
+    // 相手が発光したらこちらも光る
+    glow.onMessage((data, { userId }) => {
+      flash();
+      addLog(`相手(${userId.slice(0, 5)})が発光した`);
+    });
 
     // 3. Pingを受け取ったらそのままPongで返す
     ping.onMessage((data, { userId }) => {
