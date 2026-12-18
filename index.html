@@ -39,6 +39,33 @@
   }
   .controls button:disabled { opacity: 0.4; }
   #peers button { margin-left: 8px; }
+  .meter {
+    width: min(92vw, 360px);
+    height: 14px;
+    margin: 6px auto;
+    background: #eee;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .meter-fill {
+    height: 100%;
+    width: 0%;
+    background: #bbb;
+    border-radius: 999px;
+    transition: width 0.08s linear;
+  }
+  .meter-fill.active { background: #35c759; }
+  .peer-meter {
+    display: inline-block;
+    width: 90px;
+    height: 8px;
+    margin-left: 8px;
+    background: #eee;
+    border-radius: 999px;
+    overflow: hidden;
+    vertical-align: middle;
+  }
+  .peer-meter-fill { height: 100%; background: #35c759; }
   #stats { margin: 12px 0 4px; }
   #peers {
     list-style: none;
@@ -65,6 +92,8 @@
     <button id="micButton" type="button" disabled>マイクOFF</button>
     <button id="muteAllButton" type="button" disabled>全体ミュート</button>
   </div>
+  <div id="micMeterLabel">マイクレベル: 未開始</div>
+  <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
   <div id="stats">接続待機中...</div>
   <ul id="peers"></ul>
   <div id="log"></div>
@@ -79,6 +108,8 @@
     const audioButton = document.getElementById('audioButton');
     const micButton = document.getElementById('micButton');
     const muteAllButton = document.getElementById('muteAllButton');
+    const micMeterLabel = document.getElementById('micMeterLabel');
+    const micMeterFill = document.getElementById('micMeterFill');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -187,6 +218,7 @@
     let audioCtx = null;
     let masterGain = null;
     let micStream = null;
+    let micAnalyser = null;
     let globalMuted = false;
     const peerAudio = new Map(); // userId -> {source, panner, gain}
     const pendingStreams = new Map(); // 音声開始前に届いた相手のストリーム
@@ -220,6 +252,22 @@
     const voiceBuffer = new Float32Array(512);
     setInterval(() => {
       if (!audioCtx) return;
+      // 自分のマイクが音を拾っているかバーで表示
+      if (micAnalyser && micStream) {
+        const track = micStream.getAudioTracks()[0];
+        micAnalyser.getFloatTimeDomainData(voiceBuffer);
+        let micSum = 0;
+        for (const v of voiceBuffer) micSum += v * v;
+        const micRms = track && track.enabled
+          ? Math.sqrt(micSum / voiceBuffer.length)
+          : 0;
+        micMeterFill.style.width =
+          `${Math.min(100, Math.sqrt(micRms / 0.25) * 100).toFixed(1)}%`;
+        micMeterFill.classList.toggle('active', micRms > 0.01);
+        micMeterLabel.textContent = !track || !track.enabled
+          ? 'マイクレベル: OFF'
+          : `マイクレベル: ${micRms.toFixed(3)}${micRms > 0.01 ? '（拾ってる）' : ''}`;
+      }
       const now = performance.now();
       for (const [userId, node] of peerAudio) {
         node.analyser.getFloatTimeDomainData(voiceBuffer);
@@ -265,6 +313,9 @@
         micStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
+        micAnalyser = audioCtx.createAnalyser();
+        micAnalyser.fftSize = 512;
+        audioCtx.createMediaStreamSource(micStream).connect(micAnalyser);
         await room.addStream(micStream);
         micButton.disabled = false;
         micButton.textContent = 'マイクOFFにする';
@@ -424,6 +475,14 @@
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
             `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°` +
             ` 音量レベル ${(p.levelRms || 0).toFixed(3)}`;
+          const meter = document.createElement('span');
+          meter.className = 'peer-meter';
+          const meterFill = document.createElement('div');
+          meterFill.className = 'peer-meter-fill';
+          meterFill.style.width =
+            `${Math.min(100, Math.sqrt((p.levelRms || 0) / 0.25) * 100).toFixed(1)}%`;
+          meter.appendChild(meterFill);
+          li.appendChild(meter);
           const muteButton = document.createElement('button');
           muteButton.type = 'button';
           muteButton.dataset.muteUserId = userId;
