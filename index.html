@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">テスト音声信号＋音声検出 版</div>
+  <div id="version">仕様実装 版（距離帯・入室管理・最適化・音声レイヤー）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -93,7 +93,15 @@
     <button id="micButton" type="button" disabled>マイクOFF</button>
     <button id="muteAllButton" type="button" disabled>全体ミュート</button>
     <button id="testToneButton" type="button">テスト音声を流す</button>
+    <button id="admissionButton" type="button">入室受付: 開</button>
+    <button id="optimizeButton" type="button">通信最適化</button>
   </div>
+  <div class="controls">
+    <label>マイク <select id="micSelect"><option value="">既定</option></select></label>
+    <label>距離帯 <input id="bandNear" type="number" min="1" max="39" value="5" style="width:3.5em">m以内 /
+    <input id="bandFar" type="number" min="2" max="40" value="15" style="width:3.5em">m以内</label>
+  </div>
+  <div id="optimizeResult"></div>
   <div id="micMeterLabel">マイクレベル: 未開始</div>
   <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
   <div id="stats">接続待機中...</div>
@@ -113,6 +121,12 @@
     const micMeterLabel = document.getElementById('micMeterLabel');
     const micMeterFill = document.getElementById('micMeterFill');
     const testToneButton = document.getElementById('testToneButton');
+    const admissionButton = document.getElementById('admissionButton');
+    const optimizeButton = document.getElementById('optimizeButton');
+    const optimizeResult = document.getElementById('optimizeResult');
+    const micSelect = document.getElementById('micSelect');
+    const bandNearInput = document.getElementById('bandNear');
+    const bandFarInput = document.getElementById('bandFar');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -130,6 +144,16 @@
     })();
     let selfId = null;
     let selfNumber = null;
+    let admissionOpen = true; // 入室受付（閉じても既存接続は継続、新規のみ拒否）
+    const rejectedPeers = new Set();
+    let bandNear = Number(localStorage.getItem('bandNear')) || 5;
+    let bandFar = Number(localStorage.getItem('bandFar')) || 15;
+    if (bandFar <= bandNear) bandFar = bandNear + 10;
+    bandNearInput.value = bandNear;
+    bandFarInput.value = bandFar;
+    const audioLayer = new Set(); // 音声接続する近い相手（最大8人、ヒステリシス付き）
+    let pingIntervalMs = 2000;
+    let audioBitrateCap = 64000;
 
     // 相手ごとの状態。距離は人ごとに個別に測る（ここが核）
     const peers = new Map(); // userId -> {number, coord, rttEma, distance, glowUntil}
@@ -175,6 +199,7 @@
     }, 1200);
 
     profile.onMessage((data, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
       const peer = peers.get(userId) || {};
       peer.number = data.number;
       peer.coord = data.coord;
@@ -210,6 +235,7 @@
       glow.send({ time: Date.now() });
     });
     glow.onMessage((data, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
       flash();
       const peer = peers.get(userId) || {};
       peer.glowUntil = performance.now() + 800;
@@ -220,6 +246,7 @@
 
     // テスト音声信号: 相手の位置でローカル合成ビープを鳴らす（音声ストリームとは別経路）
     tone.onMessage((data, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
       const peer = peers.get(userId);
       addLog(`相手(${peer?.number ?? userId.slice(0, 5)})のテスト音声信号を受信`);
       flashTwice();
@@ -258,6 +285,7 @@
     let masterGain = null;
     let micStream = null;
     let micAnalyser = null;
+    let micSource = null;
     let sendDest = null; // マイク＋テスト音声を混ぜて送る先
     let streamSent = false;
     let testOsc = null;
@@ -280,7 +308,7 @@
       panner.rolloffFactor = 1;
       panner.maxDistance = 40;
       const gain = audioCtx.createGain();
-      gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
+      gain.gain.value = mutedPeers.has(userId) || (audioLayer.size >= 8 && !audioLayer.has(userId)) ? 0 : 1;
       source.connect(analyser).connect(panner).connect(gain).connect(masterGain);
       // WebRTCの音声をWeb Audioで鳴らすには、無音のaudio要素にも流す必要があるブラウザがある
       const sink = new Audio();
@@ -335,7 +363,7 @@
     // 音声検出の共通処理（Analyser経由でもWebRTC統計経由でもここに集約）
     function notePeerLevel(userId, level) {
       const peer = peers.get(userId) || {};
-      peer.levelRms = Math.max(level, (peer.levelRms || 0) * 0.9);
+      peer.levelRms = Math.max(level, (peer.levelRms || 0) * 0.98);
       peers.set(userId, peer);
       const now = performance.now();
       if (level > 0.01 && now - (peer.lastVoiceAt || 0) > 4000) {
@@ -379,6 +407,7 @@
     });
 
     room.onPeerStream((stream, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
       if (audioCtx) attachPeerAudio(userId, stream);
       else pendingStreams.set(userId, stream);
     });
@@ -406,13 +435,28 @@
       audioButton.textContent = '音声開始済み';
       audioButton.disabled = true;
       muteAllButton.disabled = false;
+      await startMic(micSelect.value || undefined);
+      await refreshMicDevices();
+      render();
+    });
+
+    // マイク開始/切替（デバイス選択対応）
+    async function startMic(deviceId) {
       try {
-        micStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          },
         });
-        micAnalyser = audioCtx.createAnalyser();
-        micAnalyser.fftSize = 512;
-        const micSource = audioCtx.createMediaStreamSource(micStream);
+        if (micSource) micSource.disconnect();
+        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+        micStream = stream;
+        if (!micAnalyser) {
+          micAnalyser = audioCtx.createAnalyser();
+          micAnalyser.fftSize = 512;
+        }
+        micSource = audioCtx.createMediaStreamSource(micStream);
         micSource.connect(micAnalyser);
         micSource.connect(sendDest);
         micButton.disabled = false;
@@ -425,6 +469,115 @@
       } catch {
         addLog('マイクが使えませんでした（聞く専用で継続）');
       }
+    }
+    async function refreshMicDevices() {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const inputs = devices.filter((d) => d.kind === 'audioinput');
+        const current = micSelect.value;
+        micSelect.replaceChildren(
+          ...inputs.map((d, i) => {
+            const opt = document.createElement('option');
+            opt.value = d.deviceId;
+            opt.textContent = d.label || `マイク ${i + 1}`;
+            return opt;
+          })
+        );
+        if (current) micSelect.value = current;
+      } catch { /* デバイス一覧が取れなくても既定マイクで継続 */ }
+    }
+    micSelect.addEventListener('change', async () => {
+      if (!audioCtx) return;
+      await startMic(micSelect.value || undefined);
+      addLog('マイクを切り替えました');
+    });
+
+    // 入室受付の開閉（閉: 既存接続は継続、新規は受け付けない。空き枠の自動補充なし）
+    admissionButton.addEventListener('click', () => {
+      admissionOpen = !admissionOpen;
+      admissionButton.textContent = admissionOpen ? '入室受付: 開' : '入室受付: 閉';
+      addLog(admissionOpen ? '入室受付を開きました' : '入室受付を閉じました（既存接続は継続）');
+      if (admissionOpen && rejectedPeers.size > 0) {
+        for (const userId of rejectedPeers) {
+          if (!peers.has(userId)) peers.set(userId, {});
+          announce(userId);
+          if (streamSent && sendDest) {
+            room.addStream(sendDest.stream, { target: userId, metadata: { type: 'voice' } });
+          }
+          ping.send({ time: performance.now() }, { target: userId });
+        }
+        rejectedPeers.clear();
+      }
+      render();
+    });
+
+    // 距離帯の設定（保存される）
+    const onBandChange = () => {
+      bandNear = Math.max(1, Number(bandNearInput.value) || 5);
+      bandFar = Math.max(bandNear + 1, Number(bandFarInput.value) || 15);
+      bandNearInput.value = bandNear;
+      bandFarInput.value = bandFar;
+      localStorage.setItem('bandNear', bandNear);
+      localStorage.setItem('bandFar', bandFar);
+      render();
+    };
+    bandNearInput.addEventListener('change', onBandChange);
+    bandFarInput.addEventListener('change', onBandChange);
+
+    // 通信最適化: RTT再測定→ping間隔と音声ビットレート上限を調整し、前後を比較表示
+    const commStats = () => {
+      const list = [...peers.values()].filter((p) => p.rttEma != null);
+      if (list.length === 0) return null;
+      return {
+        avgRtt: list.reduce((a, p) => a + p.rttEma, 0) / list.length,
+        avgJitter: list.reduce((a, p) => a + (p.rttJitter || 0), 0) / list.length,
+        count: list.length,
+      };
+    };
+    optimizeButton.addEventListener('click', async () => {
+      const before = commStats();
+      if (!before) {
+        optimizeResult.textContent = '最適化: 接続中の相手がいません';
+        return;
+      }
+      optimizeButton.disabled = true;
+      optimizeResult.textContent = '最適化中: RTTを再測定しています...';
+      for (let i = 0; i < 3; i++) {
+        sendPings();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      await new Promise((r) => setTimeout(r, 600));
+      const after = commStats() || before;
+      const beforePing = pingIntervalMs;
+      const beforeBitrate = audioBitrateCap;
+      setPingInterval(after.avgRtt < 50 ? 3000 : after.avgRtt < 150 ? 2000 : 1000);
+      audioBitrateCap = after.avgRtt < 50 ? 64000 : after.avgRtt < 150 ? 48000 : 32000;
+      // 相手ごとの音声ビットレート上限（距離が遠いほど低く）
+      try {
+        const pcs = room.getPeers();
+        for (const [userId, pc] of Object.entries(pcs || {})) {
+          const peer = peers.get(userId);
+          const distCap = !peer || peer.distance == null ? audioBitrateCap
+            : peer.distance <= 5 ? 64000 : peer.distance <= 15 ? 48000 : 32000;
+          const cap = Math.min(audioBitrateCap, distCap);
+          for (const sender of pc.getSenders ? pc.getSenders() : []) {
+            if (sender.track && sender.track.kind === 'audio') {
+              const params = sender.getParameters();
+              if (params.encodings && params.encodings[0]) {
+                params.encodings[0].maxBitrate = cap;
+                await sender.setParameters(params).catch(() => {});
+              }
+            }
+          }
+        }
+      } catch { /* ビットレート調整が効かない環境でも続行 */ }
+      optimizeResult.textContent =
+        `最適化 前: 平均往復 ${before.avgRtt.toFixed(1)}ms / 揺れ ${before.avgJitter.toFixed(1)}ms` +
+        ` / ping ${beforePing}msごと / 音声上限 ${beforeBitrate / 1000}kbps` +
+        ` → 後: 平均往復 ${after.avgRtt.toFixed(1)}ms / 揺れ ${after.avgJitter.toFixed(1)}ms` +
+        ` / ping ${pingIntervalMs}msごと / 音声上限 ${audioBitrateCap / 1000}kbps（相手 ${after.count}人）`;
+      addLog('通信最適化を実行しました');
+      optimizeButton.disabled = false;
       render();
     });
 
@@ -487,18 +640,23 @@
       if (mutedPeers.has(userId)) mutedPeers.delete(userId);
       else mutedPeers.add(userId);
       const node = peerAudio.get(userId);
-      if (node) node.gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
+      if (node) node.gain.gain.value = mutedPeers.has(userId) || !audioLayer.has(userId) ? 0 : 1;
       render();
     });
 
     // RTT測定: 相手ごとにpingを送り、平滑化して距離に換算する
     ping.onMessage((data, { userId }) => {
+      if (rejectedPeers.has(userId)) return;
       pong.send(data, { target: userId });
     });
     pong.onMessage((data, { userId }) => {
       const rtt = performance.now() - data.time;
       if (rtt > 1000) return; // 背景タブ等で遅れた測定は捨てる（距離の暴走防止）
       const peer = peers.get(userId) || {};
+      if (peer.rttEma != null) {
+        const jitter = Math.abs(rtt - peer.rttEma);
+        peer.rttJitter = peer.rttJitter == null ? jitter : peer.rttJitter * 0.7 + jitter * 0.3;
+      }
       peer.rttEma = peer.rttEma == null ? rtt : peer.rttEma * 0.7 + rtt * 0.3;
       peer.distance = 0.17 * peer.rttEma; // 音速340m/s換算
       peers.set(userId, peer);
@@ -509,9 +667,19 @@
         ping.send({ time: performance.now() }, { target: userId });
       }
     };
-    setInterval(sendPings, 2000);
+    let pingTimer = setInterval(sendPings, pingIntervalMs);
+    const setPingInterval = (ms) => {
+      pingIntervalMs = ms;
+      clearInterval(pingTimer);
+      pingTimer = setInterval(sendPings, ms);
+    };
 
     room.onUserJoin(({ userId }) => {
+      if (!admissionOpen) {
+        rejectedPeers.add(userId);
+        addLog('入室受付が閉じているため、新規接続を受け付けませんでした');
+        return;
+      }
       if (!peers.has(userId)) peers.set(userId, {});
       addLog(`接続成功！相手ID: ${userId}`);
       announce(userId);
@@ -525,6 +693,8 @@
       const peer = peers.get(userId);
       addLog(`切断: ${peer?.number ?? userId}`);
       peers.delete(userId);
+      rejectedPeers.delete(userId);
+      audioLayer.delete(userId);
       pendingStreams.delete(userId);
       mutedPeers.delete(userId);
       const node = peerAudio.get(userId);
@@ -607,10 +777,22 @@
       const list = [...peers.entries()]
         .filter(([, p]) => p.distance != null)
         .sort((a, b) => a[1].distance - b[1].distance);
-      const within5 = list.filter(([, p]) => p.distance <= 5).length;
+      const withinNear = list.filter(([, p]) => p.distance <= bandNear).length;
+      const withinFar = list.filter(([, p]) => p.distance > bandNear && p.distance <= bandFar).length;
+      const beyondFar = list.filter(([, p]) => p.distance > bandFar).length;
       statsEl.textContent =
-        `接続人数: ${peers.size}人 / 5m以内: ${within5}人` +
-        (selfNumber === null ? '' : ` / 自分の番号: ${selfNumber}`);
+        `接続人数: ${peers.size}人 / ${bandNear}m以内: ${withinNear}人` +
+        ` / ${bandNear}〜${bandFar}m: ${withinFar}人 / ${bandFar}mより遠い: ${beyondFar}人` +
+        (selfNumber === null ? '' : ` / 自分の番号: ${selfNumber}`) +
+        (admissionOpen ? '' : ' / 入室受付: 閉');
+      // 音声レイヤー: 近い最大8人だけ聞こえる（入るのは8位以内、出るのは10位以下でヒステリシス）
+      list.forEach(([userId], rank) => {
+        if (audioLayer.has(userId) && rank > 9) audioLayer.delete(userId);
+        else if (!audioLayer.has(userId) && rank <= 7 && audioLayer.size < 8) audioLayer.add(userId);
+      });
+      for (const [userId, node] of peerAudio) {
+        node.gain.gain.value = mutedPeers.has(userId) || !audioLayer.has(userId) ? 0 : 1;
+      }
       peersEl.replaceChildren(
         ...list.map(([userId, p]) => {
           const li = document.createElement('li');
@@ -618,7 +800,8 @@
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
             `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°` +
-            ` 音量レベル ${(p.levelRms || 0).toFixed(3)}`;
+            ` 音量レベル ${(p.levelRms || 0).toFixed(3)}` +
+            (audioLayer.has(userId) ? ' 音声接続中' : ' 音声待機（遠い）');
           const meter = document.createElement('span');
           meter.className = 'peer-meter';
           const meterFill = document.createElement('div');
