@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版2（自分も聞くは任意・既定OFF）</div>
+  <div id="version">合成音声 版3（再生診断＋テストボタン）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -105,6 +105,7 @@
   <div class="controls">
     <input id="speechText" type="text" maxlength="100" placeholder="合成音声で送る文字" style="font-size:15px;padding:10px;border:1px solid #ccc;border-radius:999px;width:min(60vw,280px)">
     <button id="speechButton" type="button">声で送る</button>
+    <button id="ttsTestButton" type="button">合成音声テスト</button>
   </div>
   <div class="controls">
     <label>声 <select id="voiceSelect"><option value="">既定の声</option></select></label>
@@ -143,6 +144,7 @@
     const speechRate = document.getElementById('speechRate');
     const speechPitch = document.getElementById('speechPitch');
     const speechSelf = document.getElementById('speechSelf');
+    const ttsTestButton = document.getElementById('ttsTestButton');
     const canvas = document.getElementById('radar');
     const ctx = canvas.getContext('2d');
 
@@ -328,8 +330,16 @@
       const voice = speechSynthesis.getVoices().find((v) => v.name === voiceName)
         || speechSynthesis.getVoices().find((v) => v.lang && v.lang.toLowerCase().startsWith('ja'));
       if (voice) utterance.voice = voice;
-      speechSynthesis.resume();
+      window.__currentUtterance = utterance; // GCで消えて喋らない問題の回避
+      utterance.onstart = () => addLog(`合成音声を再生中: 「${text}」`);
+      utterance.onerror = (event) => addLog(`合成音声エラー: ${event.error || '不明'}`);
+      if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.speak(utterance);
+      setTimeout(() => {
+        if (!speechSynthesis.speaking && !speechSynthesis.pending) {
+          addLog('合成音声が再生されませんでした（「合成音声テスト」を押してから試してください）');
+        }
+      }, 800);
     };
     const sendSpeech = () => {
       const text = speechText.value.trim().slice(0, 100);
@@ -346,6 +356,10 @@
       speechText.value = '';
     };
     speechButton.addEventListener('click', sendSpeech);
+    ttsTestButton.addEventListener('click', () => {
+      speechSynthesis.cancel();
+      speakText('合成音声テストです。聞こえますか。');
+    });
     speechText.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') sendSpeech();
     });
