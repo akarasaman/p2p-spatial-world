@@ -1,43 +1,55 @@
 <!DOCTYPE html>
 <html lang="ja">
-<head><meta charset="UTF-8"><title>P2P 初期通信テスト</title></head>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P 初期通信テスト</title>
+</head>
 <body>
   <h3>部屋: 0#1 自動接続＆距離計測テスト</h3>
   <div id="log">接続待機中...（別タブやスマホで同じページを開くと自動で繋がります）</div>
 
   <script type="module">
-    import { joinRoom } from 'https://esm.sh';
+    import { joinRoom } from 'https://esm.run/trystero';
 
     const logEl = document.getElementById('log');
     const addLog = (msg) => { logEl.innerHTML += `<br>${msg}`; };
 
     // 1. アプリ名と部屋番号（0#1〜0#100）を指定するだけで自動接続開始
-    const room = joinRoom({ appId: 'p2p-spatial-world-v01' }, '0#1');
+    // identity: 'none' で、同一ブラウザの別タブでも別ピアとして扱う（初期テスト用）
+    const room = joinRoom(
+      { appId: 'p2p-spatial-world-v01', identity: 'none' },
+      '0#1'
+    );
 
     // DataChannel用の送受信アクションを作成
-    const [sendPing, getPing] = room.makeAction('ping');
-    const [sendPong, getPong] = room.makeAction('pong');
-
-    // 2. 誰かが同じ部屋に入ってきた瞬間に発火
-    room.onPeerJoin((peerId) => {
-      addLog(`接続成功！相手ID: ${peerId}`);
-      // 遅延計測のために現在時刻を送信
-      sendPing({ time: performance.now() }, peerId);
-    });
+    const ping = room.makeAction('ping');
+    const pong = room.makeAction('pong');
 
     // 3. Pingを受け取ったらそのままPongで返す
-    getPing((data, peerId) => {
-      sendPong(data, peerId);
+    ping.onMessage((data, { userId }) => {
+      pong.send(data, { target: userId });
     });
 
     // 4. Pongが返ってきたら往復時間(RTT)から「片道遅延 × 340m」を計算
-    getPong((data, peerId) => {
+    pong.onMessage((data, { userId }) => {
       const rtt = performance.now() - data.time; // 往復(ms)
       const oneWaySec = (rtt / 2) / 1000;        // 片道(秒)
       const distance = (oneWaySec * 340).toFixed(2); // 距離(m)
       const angle = Math.floor(Math.random() * 360); // ランダム角度
 
-      addLog(`→ 相手(${peerId.slice(0,5)}) 往復:${rtt.toFixed(1)}ms / 距離:${distance}m / 角度:${angle}°`);
+      addLog(`→ 相手(${userId.slice(0, 5)}) 往復:${rtt.toFixed(1)}ms / 距離:${distance}m / 角度:${angle}°`);
+    });
+
+    // 2. 誰かが同じ部屋に入ってきた瞬間に発火
+    room.onUserJoin(({ userId }) => {
+      addLog(`接続成功！相手ID: ${userId}`);
+      // 遅延計測のために現在時刻を送信
+      ping.send({ time: performance.now() }, { target: userId });
+    });
+
+    room.onUserLeave(({ userId }) => {
+      addLog(`切断: ${userId}`);
     });
   </script>
 </body>
