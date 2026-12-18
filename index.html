@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">テスト音声＋音声検出 版</div>
+  <div id="version">テスト音声信号＋音声検出 版</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -143,6 +143,7 @@
     const pong = room.makeAction('pong');
     const glow = room.makeAction('glow');
     const profile = room.makeAction('profile');
+    const tone = room.makeAction('tone');
 
     const announce = (target) => {
       if (selfNumber === null) return;
@@ -215,6 +216,41 @@
       peers.set(userId, peer);
       addLog(`相手(${peer.number ?? userId.slice(0, 5)})が発光した`);
       render();
+    });
+
+    // テスト音声信号: 相手の位置でローカル合成ビープを鳴らす（音声ストリームとは別経路）
+    tone.onMessage((data, { userId }) => {
+      const peer = peers.get(userId);
+      addLog(`相手(${peer?.number ?? userId.slice(0, 5)})のテスト音声信号を受信`);
+      flashTwice();
+      if (!audioCtx || audioCtx.state !== 'running') {
+        addLog('音声が開始されていないためビープは鳴りません（音声開始を押してください）');
+        return;
+      }
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = 660;
+      const gain = audioCtx.createGain();
+      gain.gain.value = 0;
+      const panner = audioCtx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1;
+      panner.maxDistance = 40;
+      const a = angleOf(userId, peer || {});
+      const d = Math.min(Math.max(peer?.distance ?? 3, 0.5), 40);
+      panner.positionX.value = Math.cos(a) * d;
+      panner.positionZ.value = Math.sin(a) * d;
+      osc.connect(gain).connect(panner).connect(masterGain);
+      const t = audioCtx.currentTime;
+      gain.gain.setValueAtTime(0.25, t);
+      gain.gain.setValueAtTime(0.25, t + 0.25);
+      gain.gain.setValueAtTime(0, t + 0.3);
+      gain.gain.setValueAtTime(0.25, t + 0.45);
+      gain.gain.setValueAtTime(0.25, t + 0.7);
+      gain.gain.setValueAtTime(0, t + 0.75);
+      osc.start(t);
+      osc.stop(t + 0.8);
     });
 
     // 音声: 相手ごとにHRTF定位＋距離減衰。方向と距離はレーダーと同じ値を使う
@@ -421,7 +457,13 @@
         testGain.gain.setValueAtTime(0, t + 0.9);
       };
       beep();
-      testTimer = setInterval(beep, 2000);
+      tone.send({ time: Date.now() });
+      let beepCount = 0;
+      testTimer = setInterval(() => {
+        beep();
+        beepCount++;
+        if (beepCount % 2 === 0) tone.send({ time: Date.now() });
+      }, 2000);
       testToneButton.textContent = 'テスト音声を止める';
       addLog('テスト音声を送信中（440Hzビープ×2を2秒ごと）');
     });
