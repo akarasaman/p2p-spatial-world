@@ -245,13 +245,24 @@
       sink.playsInline = true;
       sink.play().catch(() => {});
       peerAudio.set(userId, { source, analyser, panner, gain, sink, lastVoiceAt: 0 });
-      addLog(`相手(${peers.get(userId)?.number ?? userId.slice(0, 5)})の音声を受信`);
+      const track = stream.getAudioTracks()[0];
+      const label = peers.get(userId)?.number ?? userId.slice(0, 5);
+      addLog(
+        `相手(${label})の音声を受信` +
+        `（track: ${track ? `${track.readyState}${track.muted ? '/muted' : ''}${track.enabled ? '' : '/disabled'}` : 'なし'}` +
+        ` / AudioContext: ${audioCtx.state}）`
+      );
+      if (track) {
+        track.onunmute = () => addLog(`相手(${label})の音声trackが有効になった`);
+        track.onmute = () => addLog(`相手(${label})の音声trackがmutedになった`);
+      }
     };
 
     // 音声検出: 相手の声が聞こえたら2回光って知らせる（相手ごとに4秒クールダウン）
     const voiceBuffer = new Float32Array(512);
     setInterval(() => {
       if (!audioCtx) return;
+      if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
       // 自分のマイクが音を拾っているかバーで表示
       if (micAnalyser && micStream) {
         const track = micStream.getAudioTracks()[0];
@@ -306,6 +317,8 @@
         pendingStreams.clear();
       }
       await audioCtx.resume();
+      addLog(`AudioContext: ${audioCtx.state}`);
+      audioCtx.onstatechange = () => addLog(`AudioContext: ${audioCtx.state}`);
       audioButton.textContent = '音声開始済み';
       audioButton.disabled = true;
       muteAllButton.disabled = false;
@@ -319,7 +332,11 @@
         await room.addStream(micStream);
         micButton.disabled = false;
         micButton.textContent = 'マイクOFFにする';
-        addLog('マイク音声を送信中（ハウリング防止にイヤホン推奨）');
+        const micTrack = micStream.getAudioTracks()[0];
+        addLog(
+          'マイク音声を送信中（ハウリング防止にイヤホン推奨）' +
+          (micTrack ? ` track: ${micTrack.readyState}${micTrack.muted ? '/muted' : ''}` : '')
+        );
       } catch {
         addLog('マイクが使えませんでした（聞く専用で継続）');
       }
