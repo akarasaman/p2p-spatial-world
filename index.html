@@ -160,10 +160,14 @@
 
     // 発光: 自分が光って、相手にも伝える。受け取ったら光り返す表示になる
     let glowTimer = null;
-    const flash = () => {
+    const flash = (duration = 800) => {
       document.body.classList.add('glowing');
       clearTimeout(glowTimer);
-      glowTimer = setTimeout(() => document.body.classList.remove('glowing'), 800);
+      glowTimer = setTimeout(() => document.body.classList.remove('glowing'), duration);
+    };
+    const flashTwice = () => {
+      flash(250);
+      setTimeout(() => flash(250), 400);
     };
     glowButton.addEventListener('click', () => {
       flash();
@@ -191,6 +195,8 @@
     const attachPeerAudio = (userId, stream) => {
       if (!audioCtx || peerAudio.has(userId)) return;
       const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 512;
       const panner = audioCtx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
@@ -199,10 +205,36 @@
       panner.maxDistance = 40;
       const gain = audioCtx.createGain();
       gain.gain.value = mutedPeers.has(userId) ? 0 : 1;
-      source.connect(panner).connect(gain).connect(masterGain);
-      peerAudio.set(userId, { source, panner, gain });
+      source.connect(analyser).connect(panner).connect(gain).connect(masterGain);
+      peerAudio.set(userId, { source, analyser, panner, gain, lastVoiceAt: 0 });
       addLog(`相手(${peers.get(userId)?.number ?? userId.slice(0, 5)})の音声を受信`);
     };
+
+    // 音声検出: 相手の声が聞こえたら2回光って知らせる（相手ごとに4秒クールダウン）
+    const voiceBuffer = new Float32Array(512);
+    setInterval(() => {
+      if (!audioCtx) return;
+      const now = performance.now();
+      for (const [userId, node] of peerAudio) {
+        node.analyser.getFloatTimeDomainData(voiceBuffer);
+        let sum = 0;
+        for (const v of voiceBuffer) sum += v * v;
+        const rms = Math.sqrt(sum / voiceBuffer.length);
+        if (rms > 0.02 && now - node.lastVoiceAt > 4000) {
+          node.lastVoiceAt = now;
+          const peer = peers.get(userId);
+          if (peer) peer.glowUntil = now + 900;
+          addLog(
+            `相手(${peer?.number ?? userId.slice(0, 5)})の音声を検出` +
+            `（レベル${rms.toFixed(3)}）→2回発光`
+          );
+          flashTwice();
+          glow.send({ time: Date.now() });
+          setTimeout(() => glow.send({ time: Date.now() }), 400);
+          render();
+        }
+      }
+    }, 100);
 
     room.onPeerStream((stream, { userId }) => {
       if (audioCtx) attachPeerAudio(userId, stream);
@@ -295,6 +327,7 @@
       const node = peerAudio.get(userId);
       if (node) {
         node.source.disconnect();
+        node.analyser.disconnect();
         node.panner.disconnect();
         node.gain.disconnect();
         peerAudio.delete(userId);
