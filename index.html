@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版5（マイク既定OFF・ハウリング防止）</div>
+  <div id="version">合成音声 版6（音声開始ではマイクを使わない）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -551,13 +551,15 @@
       audioButton.textContent = '音声開始済み';
       audioButton.disabled = true;
       muteAllButton.disabled = false;
-      await startMic(micSelect.value || undefined);
-      await refreshMicDevices();
+      // 音声開始ではマイクを取得しない（iOSで合成音声がゴワゴワするのを防ぐ）
+      micButton.disabled = false;
+      micButton.textContent = 'マイクONにする';
+      addLog('聞く専用で開始（マイク未使用。使うときは「マイクONにする」）');
       render();
     });
 
     // マイク開始/切替（デバイス選択対応）
-    async function startMic(deviceId) {
+    async function startMic(deviceId, enable = false) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -577,8 +579,8 @@
         micSource.connect(sendDest);
         micButton.disabled = false;
         const micTrack = micStream.getAudioTracks()[0];
-        if (micTrack) micTrack.enabled = false; // 既定OFF（同じ端末でのハウリング防止）
-        micButton.textContent = 'マイクONにする';
+        if (micTrack) micTrack.enabled = enable;
+        micButton.textContent = enable ? 'マイクOFFにする' : 'マイクONにする';
         addLog(
           'マイクはOFFで開始（使うときは「マイクONにする」。イヤホン推奨）' +
           (micTrack ? ` track: ${micTrack.readyState}${micTrack.muted ? '/muted' : ''}` : '')
@@ -604,8 +606,8 @@
       } catch { /* デバイス一覧が取れなくても既定マイクで継続 */ }
     }
     micSelect.addEventListener('change', async () => {
-      if (!audioCtx) return;
-      await startMic(micSelect.value || undefined);
+      if (!audioCtx || !micStream) return;
+      await startMic(micSelect.value || undefined, true);
       addLog('マイクを切り替えました');
     });
 
@@ -738,8 +740,13 @@
       addLog('テスト音声を送信中（440Hzビープ×2を2秒ごと）');
     });
 
-    micButton.addEventListener('click', () => {
-      if (!micStream) return;
+    micButton.addEventListener('click', async () => {
+      if (!micStream) {
+        await ensureAudio();
+        await startMic(micSelect.value || undefined, true);
+        await refreshMicDevices();
+        return;
+      }
       const track = micStream.getAudioTracks()[0];
       track.enabled = !track.enabled;
       micButton.textContent = track.enabled ? 'マイクOFFにする' : 'マイクONにする';
