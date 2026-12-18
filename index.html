@@ -3,30 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>P2P 初期通信テスト</title>
+<title>P2P Spatial World 試作</title>
 <style>
   body {
     font-family: sans-serif;
     text-align: center;
     transition: background-color 0.15s ease-out;
   }
-  #orb {
-    width: 160px;
-    height: 160px;
-    margin: 32px auto 16px;
-    border-radius: 50%;
-    background: radial-gradient(circle, #fff8d6 0%, #ffe27a 55%, #f5b301 100%);
-    box-shadow: 0 0 24px 6px rgba(245, 179, 1, 0.45);
-    opacity: 0.35;
-    transition: opacity 0.15s ease-out, box-shadow 0.15s ease-out, transform 0.15s ease-out;
-  }
-  #orb.glowing {
-    opacity: 1;
-    transform: scale(1.12);
-    box-shadow: 0 0 90px 45px rgba(255, 210, 63, 0.95);
-  }
-  body.glowing {
-    background-color: #fff3b0;
+  body.glowing { background-color: #fff3b0; }
+  #radar {
+    width: min(92vw, 360px);
+    height: min(92vw, 360px);
+    margin: 12px auto;
+    display: block;
   }
   #glowButton {
     font-size: 20px;
@@ -38,91 +27,257 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
-  #glowButton:active {
-    transform: scale(0.96);
+  #glowButton:active { transform: scale(0.96); }
+  #stats { margin: 12px 0 4px; }
+  #peers {
+    list-style: none;
+    padding: 0;
+    margin: 8px auto;
+    max-width: 420px;
+    text-align: left;
   }
   #log {
-    margin-top: 24px;
+    margin: 16px auto;
+    max-width: 420px;
     text-align: left;
+    font-size: 14px;
+    color: #444;
   }
 </style>
 </head>
 <body>
-  <h3>部屋: 0#1 自動接続＆距離計測テスト</h3>
-  <div id="orb"></div>
+  <h3>部屋: 0#1 空間レーダー試作</h3>
+  <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
-  <div id="log">接続待機中...（別タブやスマホで同じページを開くと自動で繋がります）</div>
+  <div id="stats">接続待機中...</div>
+  <ul id="peers"></ul>
+  <div id="log"></div>
 
   <script type="module">
     import { joinRoom } from 'https://esm.run/trystero';
 
     const logEl = document.getElementById('log');
-    const orbEl = document.getElementById('orb');
+    const statsEl = document.getElementById('stats');
+    const peersEl = document.getElementById('peers');
     const glowButton = document.getElementById('glowButton');
-    const addLog = (msg) => { logEl.innerHTML += `<br>${msg}`; };
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
 
-    // 発光: 球と画面全体を約0.8秒光らせる（連続で押しても再点灯する）
-    let glowTimer = null;
-    const flash = () => {
-      orbEl.classList.add('glowing');
-      document.body.classList.add('glowing');
-      clearTimeout(glowTimer);
-      glowTimer = setTimeout(() => {
-        orbEl.classList.remove('glowing');
-        document.body.classList.remove('glowing');
-      }, 800);
+    const addLog = (msg) => {
+      const line = document.createElement('div');
+      line.textContent = msg;
+      logEl.appendChild(line);
     };
 
-    // 1. アプリ名と部屋番号（0#1〜0#100）を指定するだけで自動接続開始
-    // identity: 'none' で、同一ブラウザの別タブでも別ピアとして扱う（初期テスト用）
+    // 自分の座標（方向決め用。接続中は固定）と参加者番号（0〜100）
+    const selfCoord = (() => {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * 0.9;
+      return { x: Math.cos(a) * r, y: Math.sin(a) * r };
+    })();
+    let selfId = null;
+    let selfNumber = null;
+
+    // 相手ごとの状態。距離は人ごとに個別に測る（ここが核）
+    const peers = new Map(); // userId -> {number, coord, rttEma, distance, glowUntil}
+
     const room = joinRoom(
       { appId: 'p2p-spatial-world-v01', identity: 'none' },
       '0#1'
     );
 
-    // DataChannel用の送受信アクションを作成
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
     const glow = room.makeAction('glow');
+    const profile = room.makeAction('profile');
 
-    // ボタンを押したら自分が発光し、相手にも発光を伝える
+    const announce = (target) => {
+      if (selfNumber === null) return;
+      const data = { number: selfNumber, coord: selfCoord };
+      if (target) profile.send(data, { target });
+      else profile.send(data);
+    };
+
+    const pickNumber = () => {
+      const used = new Set(
+        [...peers.values()].map((p) => p.number).filter((n) => n !== null)
+      );
+      const free = [];
+      for (let n = 0; n <= 100; n++) if (!used.has(n)) free.push(n);
+      if (free.length === 0) return null; // 101枠満員
+      return free[Math.floor(Math.random() * free.length)];
+    };
+
+    // 既存参加者の番号を集めてから自分の番号を決める
+    setTimeout(() => {
+      selfNumber = pickNumber();
+      if (selfNumber === null) {
+        addLog('満員（101枠）のため番号を割り当てられませんでした');
+      } else {
+        addLog(`自分の番号: ${selfNumber}`);
+        announce();
+      }
+      render();
+    }, 1200);
+
+    profile.onMessage((data, { userId }) => {
+      const peer = peers.get(userId) || {};
+      peer.number = data.number;
+      peer.coord = data.coord;
+      peers.set(userId, peer);
+      // 番号競合: peerIdの小さい方を優先し、負けたら選び直す
+      if (
+        selfNumber !== null &&
+        data.number === selfNumber &&
+        selfId !== null &&
+        userId < selfId
+      ) {
+        selfNumber = pickNumber();
+        addLog(`番号が競合したので ${selfNumber} に変更`);
+        announce();
+      }
+      render();
+    });
+
+    // 発光: 自分が光って、相手にも伝える。受け取ったら光り返す表示になる
+    let glowTimer = null;
+    const flash = () => {
+      document.body.classList.add('glowing');
+      clearTimeout(glowTimer);
+      glowTimer = setTimeout(() => document.body.classList.remove('glowing'), 800);
+    };
     glowButton.addEventListener('click', () => {
       flash();
       addLog('発光した');
       glow.send({ time: Date.now() });
     });
-
-    // 相手が発光したらこちらも光る
     glow.onMessage((data, { userId }) => {
       flash();
-      addLog(`相手(${userId.slice(0, 5)})が発光した`);
+      const peer = peers.get(userId) || {};
+      peer.glowUntil = performance.now() + 800;
+      peers.set(userId, peer);
+      addLog(`相手(${peer.number ?? userId.slice(0, 5)})が発光した`);
+      render();
     });
 
-    // 3. Pingを受け取ったらそのままPongで返す
+    // RTT測定: 相手ごとにpingを送り、平滑化して距離に換算する
     ping.onMessage((data, { userId }) => {
       pong.send(data, { target: userId });
     });
-
-    // 4. Pongが返ってきたら往復時間(RTT)から「片道遅延 × 340m」を計算
     pong.onMessage((data, { userId }) => {
-      const rtt = performance.now() - data.time; // 往復(ms)
-      const oneWaySec = (rtt / 2) / 1000;        // 片道(秒)
-      const distance = (oneWaySec * 340).toFixed(2); // 距離(m)
-      const angle = Math.floor(Math.random() * 360); // ランダム角度
-
-      addLog(`→ 相手(${userId.slice(0, 5)}) 往復:${rtt.toFixed(1)}ms / 距離:${distance}m / 角度:${angle}°`);
+      const rtt = performance.now() - data.time;
+      const peer = peers.get(userId) || {};
+      peer.rttEma = peer.rttEma == null ? rtt : peer.rttEma * 0.7 + rtt * 0.3;
+      peer.distance = 0.17 * peer.rttEma; // 音速340m/s換算
+      peers.set(userId, peer);
+      render();
     });
+    const sendPings = () => {
+      for (const userId of peers.keys()) {
+        ping.send({ time: performance.now() }, { target: userId });
+      }
+    };
+    setInterval(sendPings, 2000);
 
-    // 2. 誰かが同じ部屋に入ってきた瞬間に発火
     room.onUserJoin(({ userId }) => {
+      if (!peers.has(userId)) peers.set(userId, {});
       addLog(`接続成功！相手ID: ${userId}`);
-      // 遅延計測のために現在時刻を送信
+      announce(userId);
       ping.send({ time: performance.now() }, { target: userId });
+      render();
+    });
+    room.onUserLeave(({ userId }) => {
+      const peer = peers.get(userId);
+      addLog(`切断: ${peer?.number ?? userId}`);
+      peers.delete(userId);
+      render();
     });
 
-    room.onUserLeave(({ userId }) => {
-      addLog(`切断: ${userId}`);
-    });
+    room.getSelf().then(({ userId }) => { selfId = userId; }).catch(() => {});
+
+    // 方向: 座標の相対角度（固定）。座標未受信ならpeerIdから仮決め
+    const angleOf = (userId, peer) => {
+      if (peer.coord) {
+        const dx = peer.coord.x - selfCoord.x;
+        const dy = peer.coord.y - selfCoord.y;
+        if (Math.hypot(dx, dy) > 0.01) return Math.atan2(dy, dx);
+      }
+      let h = 0;
+      for (const c of userId) h = (h * 31 + c.charCodeAt(0)) % 360;
+      return (h * Math.PI) / 180;
+    };
+
+    const radiusOf = (distance, maxR) =>
+      Math.sqrt(Math.min(distance, 40) / 40) * maxR;
+
+    function render() {
+      const W = canvas.width;
+      const cx = W / 2;
+      const cy = W / 2;
+      const maxR = W / 2 - 24;
+      ctx.clearRect(0, 0, W, W);
+
+      // 距離リング 1m / 3m / 10m / 30m
+      ctx.strokeStyle = '#ccc';
+      ctx.fillStyle = '#888';
+      ctx.font = '11px sans-serif';
+      for (const d of [1, 3, 10, 30]) {
+        const r = radiusOf(d, maxR);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillText(`${d}m`, cx + r * 0.72, cy - r * 0.72);
+      }
+
+      // 自分（中心）
+      ctx.fillStyle = '#333';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillText(selfNumber === null ? '自分' : `自分 #${selfNumber}`, cx + 9, cy + 4);
+
+      // 相手: 方向は固定、半径はその人の距離
+      const now = performance.now();
+      for (const [userId, peer] of peers) {
+        if (peer.distance == null) continue;
+        const a = angleOf(userId, peer);
+        const r = Math.max(radiusOf(peer.distance, maxR), 14);
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        const glowing = peer.glowUntil && peer.glowUntil > now;
+        ctx.fillStyle = glowing ? '#f5b301' : '#4a90d9';
+        ctx.beginPath();
+        ctx.arc(x, y, glowing ? 13 : 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#333';
+        ctx.fillText(
+          `#${peer.number ?? '?'} ${peer.distance.toFixed(2)}m`,
+          x + 10,
+          y + 4
+        );
+      }
+
+      // 統計と相手一覧（距離の近い順）
+      const list = [...peers.entries()]
+        .filter(([, p]) => p.distance != null)
+        .sort((a, b) => a[1].distance - b[1].distance);
+      const within5 = list.filter(([, p]) => p.distance <= 5).length;
+      statsEl.textContent =
+        `接続人数: ${peers.size}人 / 5m以内: ${within5}人` +
+        (selfNumber === null ? '' : ` / 自分の番号: ${selfNumber}`);
+      peersEl.replaceChildren(
+        ...list.map(([userId, p]) => {
+          const li = document.createElement('li');
+          const deg = Math.round(((angleOf(userId, p) * 180) / Math.PI + 360) % 360);
+          li.textContent =
+            `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
+            `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°`;
+          return li;
+        })
+      );
+    }
+    setInterval(render, 500);
+    render();
   </script>
 </body>
 </html>
