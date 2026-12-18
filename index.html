@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版8（自動再開とcancelをやめた）</div>
+  <div id="version">合成音声 版9（タップでの自動再開もやめた）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -516,10 +516,7 @@
       }
     }, 500);
 
-    // 画面を触ったらAudioContext再開を試みる（iOSの自動停止対策）
-    document.addEventListener('pointerdown', () => {
-      if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
-    });
+    // 画面タップでのAudioContext再開はしない（合成音声中に押すと以降鳴らなくなるため）
 
     room.onPeerStream((stream, { userId }) => {
       if (rejectedPeers.has(userId)) return;
