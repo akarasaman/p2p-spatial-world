@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版4（再生中は相手音声を下げる）</div>
+  <div id="version">合成音声 版5（マイク既定OFF・ハウリング防止）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -576,10 +576,11 @@
         micSource.connect(micAnalyser);
         micSource.connect(sendDest);
         micButton.disabled = false;
-        micButton.textContent = 'マイクOFFにする';
         const micTrack = micStream.getAudioTracks()[0];
+        if (micTrack) micTrack.enabled = false; // 既定OFF（同じ端末でのハウリング防止）
+        micButton.textContent = 'マイクONにする';
         addLog(
-          'マイク音声を送信中（ハウリング防止にイヤホン推奨）' +
+          'マイクはOFFで開始（使うときは「マイクONにする」。イヤホン推奨）' +
           (micTrack ? ` track: ${micTrack.readyState}${micTrack.muted ? '/muted' : ''}` : '')
         );
       } catch {
