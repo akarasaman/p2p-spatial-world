@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版7（送るときだけ音声ストリーム）</div>
+  <div id="version">合成音声 版8（自動再開とcancelをやめた）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -345,7 +345,7 @@
         restoreGain();
       };
       setTimeout(restoreGain, 15000);
-      speechSynthesis.cancel(); // 前の読み上げと重ならないように
+      // cancel()はiOSで読み上げ自体を止めることがあるので使わない
       if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.speak(utterance);
       setTimeout(() => {
@@ -370,7 +370,6 @@
     };
     speechButton.addEventListener('click', sendSpeech);
     ttsTestButton.addEventListener('click', () => {
-      speechSynthesis.cancel();
       speakText('合成音声テストです。聞こえますか。');
     });
     speechText.addEventListener('keydown', (event) => {
@@ -450,7 +449,7 @@
     const voiceBuffer = new Float32Array(512);
     setInterval(() => {
       if (!audioCtx) return;
-      if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+      // 自動再開はしない（iOSで合成音声と競合してゴワゴワする）。再開は画面タップ時だけ
       // 自分のマイクが音を拾っているかバーで表示
       if (micAnalyser && micStream) {
         const track = micStream.getAudioTracks()[0];
