@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版12（左右差を強く）</div>
+  <div id="version">版13（左右を手動チャンネル分け）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <div class="controls">
     <button id="viewLeftButton" type="button">◀ 左回転</button>
@@ -304,9 +304,9 @@
       const rel = a - facingRad();
       panner.positionX.value = Math.sin(rel);
       panner.positionZ.value = -Math.cos(rel);
-      const stereo = audioCtx.createStereoPanner();
-      stereo.pan.value = Math.max(-1, Math.min(1, panOf(a)));
-      osc.connect(gain).connect(panner).connect(stereo).connect(masterGain);
+      const stereo = createPanNode(audioCtx, panOf(a));
+      osc.connect(gain).connect(panner).connect(stereo.input);
+      stereo.output.connect(masterGain);
       const t = audioCtx.currentTime;
       gain.gain.setValueAtTime(0.4, t);
       gain.gain.setValueAtTime(0.4, t + 0.25);
@@ -428,9 +428,9 @@
         const d = Math.min(Math.max(distance, 0.5), 40);
         cuePanner.positionX.value = Math.sin(rel);
         cuePanner.positionZ.value = -Math.cos(rel);
-        const cueStereo = audioCtx.createStereoPanner();
-        cueStereo.pan.value = Math.max(-1, Math.min(1, panOf(angleOf(userId, peer || {}))));
-        osc.connect(cueGain).connect(cuePanner).connect(cueStereo).connect(masterGain);
+        const cueStereo = createPanNode(audioCtx, panOf(angleOf(userId, peer || {})));
+        osc.connect(cueGain).connect(cuePanner).connect(cueStereo.input);
+        cueStereo.output.connect(masterGain);
         const t = audioCtx.currentTime;
         cueGain.gain.setValueAtTime(cueGain.gain.value, t);
         cueGain.gain.setValueAtTime(cueGain.gain.value, t + 0.18);
@@ -476,8 +476,9 @@
       panner.maxDistance = 40;
       const gain = audioCtx.createGain();
       gain.gain.value = mutedPeers.has(userId) || (audioLayer.size >= 8 && !audioLayer.has(userId)) ? 0 : 1;
-      const stereo = audioCtx.createStereoPanner();
-      source.connect(analyser).connect(panner).connect(stereo).connect(gain).connect(masterGain);
+      const stereo = createPanNode(audioCtx, 0);
+      source.connect(analyser).connect(panner).connect(stereo.input);
+      stereo.output.connect(gain).connect(masterGain);
       // WebRTCの音声をWeb Audioで鳴らすには、無音のaudio要素にも流す必要があるブラウザがある
       const sink = new Audio();
       sink.srcObject = stream;
@@ -580,6 +581,11 @@
     const ensureAudio = async () => {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        try {
+          audioCtx.destination.channelCount = Math.min(2, audioCtx.destination.maxChannelCount);
+          audioCtx.destination.channelInterpretation = 'discrete';
+        } catch { /* 設定できないブラウザはそのまま */ }
+        addLog(`出力チャンネル: ${audioCtx.destination.channelCount} / 最大 ${audioCtx.destination.maxChannelCount}`);
         masterGain = audioCtx.createGain();
         masterGain.connect(audioCtx.destination);
         sendDest = audioCtx.createMediaStreamDestination();
@@ -889,6 +895,26 @@
 
     room.getSelf().then(({ userId }) => { selfId = userId; }).catch(() => {});
 
+    // 左右パン: StereoPannerが真ん中に聞こえたため、L/Rチャンネルを手動で分ける
+    function createPanNode(ctx, pan = 0) {
+      const input = ctx.createGain();
+      const gainL = ctx.createGain();
+      const gainR = ctx.createGain();
+      const merger = ctx.createChannelMerger(2);
+      const output = ctx.createGain();
+      input.connect(gainL).connect(merger, 0, 0);
+      input.connect(gainR).connect(merger, 0, 1);
+      merger.connect(output);
+      const setPan = (value) => {
+        const v = Math.max(-1, Math.min(1, value));
+        const angle = ((v + 1) * Math.PI) / 4; // 等パワー
+        gainL.gain.value = Math.cos(angle) * Math.SQRT2;
+        gainR.gain.value = Math.sin(angle) * Math.SQRT2;
+      };
+      setPan(pan);
+      return { input, output, setPan };
+    }
+
     // 方向: 座標の相対角度（固定）。座標未受信ならpeerIdから仮決め
     const angleOf = (userId, peer) => {
       if (peer.coord) {
@@ -1073,10 +1099,7 @@
           node.panner.positionX.setTargetAtTime(x, t, 0.1);
           node.panner.positionY.setTargetAtTime(0, t, 0.1);
           node.panner.positionZ.setTargetAtTime(z, t, 0.1);
-          if (node.stereo) {
-            node.stereo.pan.setTargetAtTime(
-              Math.max(-1, Math.min(1, panOf(angleOf(userId, peer)))), t, 0.1);
-          }
+          if (node.stereo) node.stereo.setPan(panOf(angleOf(userId, peer)));
         }
       }
     }
@@ -1090,9 +1113,9 @@
       osc.frequency.value = 660;
       const g = audioCtx.createGain();
       g.gain.value = 0.35;
-      const stereo = audioCtx.createStereoPanner();
-      stereo.pan.value = pan;
-      osc.connect(g).connect(stereo).connect(masterGain);
+      const stereo = createPanNode(audioCtx, pan);
+      osc.connect(g).connect(stereo.input);
+      stereo.output.connect(masterGain);
       const t = audioCtx.currentTime;
       osc.start(t);
       osc.stop(t + 0.6);
