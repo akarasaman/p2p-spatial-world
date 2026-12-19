@@ -74,6 +74,7 @@
         <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
       </div></div>
       <div><div class="section-title">ルーム管理</div><div class="panel">
+        <button id="inviteButton" type="button">招待リンクをコピー</button>
         <button id="admissionButton" type="button">入室受付: 開</button>
         <button id="optimizeButton" type="button">通信最適化</button>
         <div id="optimizeResult" class="status-text"></div>
@@ -81,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版16（Discord風UI）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版17（招待リンク）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -124,6 +125,18 @@
   <script type="module">
     import { joinRoom } from 'https://esm.run/trystero';
 
+    document.getElementById('inviteButton').addEventListener('click', async () => {
+      const url = 'https://akarasaman.github.io/p2p-spatial-world/';
+      try {
+        await navigator.clipboard.writeText(url);
+        document.getElementById('inviteButton').textContent = 'コピーした！';
+      } catch {
+        prompt('このリンクを共有してね', url);
+      }
+      setTimeout(() => {
+        document.getElementById('inviteButton').textContent = '招待リンクをコピー';
+      }, 2000);
+    });
     document.querySelectorAll('.mobile-tabs button').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.body.classList.remove('tab-left', 'tab-right');
@@ -145,6 +158,7 @@
     const micMeterFill = document.getElementById('micMeterFill');
     const testToneButton = document.getElementById('testToneButton');
     const admissionButton = document.getElementById('admissionButton');
+    const inviteButton = document.getElementById('inviteButton');
     const optimizeButton = document.getElementById('optimizeButton');
     const optimizeResult = document.getElementById('optimizeResult');
     const micSelect = document.getElementById('micSelect');
