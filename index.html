@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版14（声の向き切替）</div>
+  <div id="version">版15（相手の向きが見える）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <div class="controls">
     <button id="viewLeftButton" type="button">◀ 左回転</button>
@@ -953,13 +953,15 @@
       return '正面';
     };
     // 相手の声の向き係数: 全方向なら1、向いた方向モードなら正面1・横0.4・後ろ0.2
-    const voiceFactorOf = (userId, peer) => {
-      if (!peer || !peer.voiceDirectional || peer.viewDeg == null) return 1;
+    const facingFactorOf = (userId, peer) => {
+      if (!peer || peer.viewDeg == null) return 1;
       const senderFacing = ((peer.viewDeg - 90) * Math.PI) / 180;
       const senderToMe = angleOf(userId, peer) + Math.PI;
       const cos = Math.cos(senderFacing - senderToMe);
       return 0.2 + 0.8 * Math.pow((cos + 1) / 2, 2);
     };
+    const voiceFactorOf = (userId, peer) =>
+      peer && peer.voiceDirectional ? facingFactorOf(userId, peer) : 1;
     let announceTimer = null;
     const setViewDeg = (deg) => {
       viewDeg = ((Math.round(deg) % 360) + 360) % 360;
@@ -1063,7 +1065,11 @@
         const x = cx + Math.cos(a) * r;
         const y = cy + Math.sin(a) * r;
         const glowing = peer.glowUntil && peer.glowUntil > now;
-        drawTriangle(x, y, glowing ? 16 : 11, a, glowing ? '#f5b301' : '#4a90d9');
+        // 三角の頂点は相手の向いている方向（視点）。未受信なら外向き
+        const tip = peer.viewDeg == null
+          ? a
+          : screenAngleOf(((peer.viewDeg - 90) * Math.PI) / 180);
+        drawTriangle(x, y, glowing ? 16 : 11, tip, glowing ? '#f5b301' : '#4a90d9');
         ctx.fillStyle = '#333';
         ctx.fillText(
           `#${peer.number ?? '?'} ${peer.distance.toFixed(2)}m`,
@@ -1101,6 +1107,9 @@
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
             `（往復 ${p.rttEma.toFixed(1)}ms）${sideLabelOf(angleOf(userId, p))}・正面から ${deg}°` +
+            (p.viewDeg == null ? '' :
+              facingFactorOf(userId, p) > 0.75 ? '・こちらを向いてる' :
+              facingFactorOf(userId, p) < 0.35 ? '・背を向けてる' : '・横を向いてる') +
             ` 音量レベル ${(p.levelRms || 0).toFixed(3)}` +
             (audioLayer.has(userId) ? ' 音声接続中' : ' 音声待機（遠い）');
           const meter = document.createElement('span');
