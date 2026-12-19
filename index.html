@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版10（三角アイコン＋視点360°）</div>
+  <div id="version">版11（音に左右の空間）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <div class="controls">
     <button id="viewLeftButton" type="button">◀ 左回転</button>
@@ -298,7 +298,9 @@
       const rel = a - facingRad();
       panner.positionX.value = Math.sin(rel) * d;
       panner.positionZ.value = -Math.cos(rel) * d;
-      osc.connect(gain).connect(panner).connect(masterGain);
+      const stereo = audioCtx.createStereoPanner();
+      stereo.pan.value = Math.max(-0.9, Math.min(0.9, panOf(a) * 0.9));
+      osc.connect(gain).connect(panner).connect(stereo).connect(masterGain);
       const t = audioCtx.currentTime;
       gain.gain.setValueAtTime(0.25, t);
       gain.gain.setValueAtTime(0.25, t + 0.25);
@@ -402,7 +404,34 @@
         peers.set(userId, peer);
       }
       flash();
-      speakText(text, { ...data, volume });
+      // 合成音声自体は定位できないので、直前にその人の方向で短い空間キュー音を鳴らす
+      const side = sideLabelOf(angleOf(userId, peer || {}));
+      addLog(`方向: ${side}（正面から${relativeDegOf(angleOf(userId, peer || {}))}°）`);
+      if (audioCtx && audioCtx.state === 'running') {
+        const osc = audioCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        const cueGain = audioCtx.createGain();
+        cueGain.gain.value = 0.12 * volume + 0.03;
+        const cuePanner = audioCtx.createPanner();
+        cuePanner.panningModel = 'HRTF';
+        cuePanner.distanceModel = 'inverse';
+        cuePanner.refDistance = 1;
+        cuePanner.maxDistance = 40;
+        const rel = angleOf(userId, peer || {}) - facingRad();
+        const d = Math.min(Math.max(distance, 0.5), 40);
+        cuePanner.positionX.value = Math.sin(rel) * d;
+        cuePanner.positionZ.value = -Math.cos(rel) * d;
+        const cueStereo = audioCtx.createStereoPanner();
+        cueStereo.pan.value = Math.max(-0.9, Math.min(0.9, panOf(angleOf(userId, peer || {})) * 0.9));
+        osc.connect(cueGain).connect(cuePanner).connect(cueStereo).connect(masterGain);
+        const t = audioCtx.currentTime;
+        osc.start(t);
+        osc.stop(t + 0.15);
+        setTimeout(() => speakText(text, { ...data, volume }), 220);
+      } else {
+        speakText(text, { ...data, volume });
+      }
       render();
     });
 
@@ -435,14 +464,15 @@
       panner.maxDistance = 40;
       const gain = audioCtx.createGain();
       gain.gain.value = mutedPeers.has(userId) || (audioLayer.size >= 8 && !audioLayer.has(userId)) ? 0 : 1;
-      source.connect(analyser).connect(panner).connect(gain).connect(masterGain);
+      const stereo = audioCtx.createStereoPanner();
+      source.connect(analyser).connect(panner).connect(stereo).connect(gain).connect(masterGain);
       // WebRTCの音声をWeb Audioで鳴らすには、無音のaudio要素にも流す必要があるブラウザがある
       const sink = new Audio();
       sink.srcObject = stream;
       sink.muted = true;
       sink.playsInline = true;
       sink.play().catch(() => {});
-      peerAudio.set(userId, { source, analyser, panner, gain, sink, lastVoiceAt: 0 });
+      peerAudio.set(userId, { source, analyser, panner, stereo, gain, sink, lastVoiceAt: 0 });
       const track = stream.getAudioTracks()[0];
       const label = peers.get(userId)?.number ?? userId.slice(0, 5);
       addLog(
@@ -545,7 +575,7 @@
         pendingStreams.clear();
         audioCtx.onstatechange = () => addLog(`AudioContext: ${audioCtx.state}`);
       }
-      await audioCtx.resume();
+      audioCtx.resume().catch(() => {});
       // 聞く専用の間は音声ストリームを送らない（相手側で合成音声がゴワゴワするのを防ぐ）
     };
     const sendStreamOnce = async () => {
@@ -868,6 +898,16 @@
     const screenAngleOf = (worldAngle) => worldAngle - facingRad() - Math.PI / 2;
     const relativeDegOf = (worldAngle) =>
       Math.round((((worldAngle - facingRad()) * 180) / Math.PI + 360) % 360);
+    // 左右差: 正面0、右+1、左-1（真後ろは0に戻る）
+    const panOf = (worldAngle) => Math.sin(worldAngle - facingRad());
+    const sideLabelOf = (worldAngle) => {
+      const pan = panOf(worldAngle);
+      const rel = relativeDegOf(worldAngle);
+      if (rel > 150 && rel < 210) return '後ろ';
+      if (pan > 0.35) return '右';
+      if (pan < -0.35) return '左';
+      return '正面';
+    };
     const setViewDeg = (deg) => {
       viewDeg = ((Math.round(deg) % 360) + 360) % 360;
       viewAngleInput.value = viewDeg;
@@ -988,7 +1028,7 @@
           const deg = relativeDegOf(angleOf(userId, p));
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
-            `（往復 ${p.rttEma.toFixed(1)}ms）正面から ${deg}°` +
+            `（往復 ${p.rttEma.toFixed(1)}ms）${sideLabelOf(angleOf(userId, p))}・正面から ${deg}°` +
             ` 音量レベル ${(p.levelRms || 0).toFixed(3)}` +
             (audioLayer.has(userId) ? ' 音声接続中' : ' 音声待機（遠い）');
           const meter = document.createElement('span');
@@ -1021,6 +1061,10 @@
           node.panner.positionX.setTargetAtTime(x, t, 0.1);
           node.panner.positionY.setTargetAtTime(0, t, 0.1);
           node.panner.positionZ.setTargetAtTime(z, t, 0.1);
+          if (node.stereo) {
+            node.stereo.pan.setTargetAtTime(
+              Math.max(-0.9, Math.min(0.9, panOf(angleOf(userId, peer)) * 0.9)), t, 0.1);
+          }
         }
       }
     }
