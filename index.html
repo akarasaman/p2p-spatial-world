@@ -3,135 +3,136 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>P2P Spatial World 試作</title>
+<title>P2P Spatial World — Discord UI</title>
 <style>
-  body {
-    font-family: sans-serif;
-    text-align: center;
-    transition: background-color 0.15s ease-out;
-  }
-  body.glowing { background-color: #fff3b0; }
-  #radar {
-    width: min(92vw, 360px);
-    height: min(92vw, 360px);
-    margin: 12px auto;
-    display: block;
-  }
-  #glowButton {
-    font-size: 20px;
-    padding: 14px 44px;
-    border: none;
-    border-radius: 999px;
-    background: #f5b301;
-    color: #fff;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-  }
-  #glowButton:active { transform: scale(0.96); }
-  .controls { margin-top: 12px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-  .controls button {
-    font-size: 15px;
-    padding: 10px 18px;
-    border: 1px solid #ccc;
-    border-radius: 999px;
-    background: #fff;
-    cursor: pointer;
-  }
-  .controls button:disabled { opacity: 0.4; }
-  #peers button { margin-left: 8px; }
-  .meter {
-    width: min(92vw, 360px);
-    height: 14px;
-    margin: 6px auto;
-    background: #eee;
-    border-radius: 999px;
-    overflow: hidden;
-  }
-  .meter-fill {
-    height: 100%;
-    width: 0%;
-    background: #bbb;
-    border-radius: 999px;
-    transition: width 0.08s linear;
-  }
-  .meter-fill.active { background: #35c759; }
-  .peer-meter {
-    display: inline-block;
-    width: 90px;
-    height: 8px;
-    margin-left: 8px;
-    background: #eee;
-    border-radius: 999px;
-    overflow: hidden;
-    vertical-align: middle;
-  }
-  .peer-meter-fill { height: 100%; background: #35c759; }
-  #stats { margin: 12px 0 4px; }
-  #peers {
-    list-style: none;
-    padding: 0;
-    margin: 8px auto;
-    max-width: 420px;
-    text-align: left;
-  }
-  #log {
-    margin: 16px auto;
-    max-width: 420px;
-    text-align: left;
-    font-size: 14px;
-    color: #444;
+  :root{--bg-server:#1e1f22;--bg-sidebar:#2b2d31;--bg-stage:#313338;--bg-control:#232428;--bg-elevated:#383a40;--text-primary:#f2f3f5;--text-secondary:#b5bac1;--text-muted:#80848e;--accent:#5865f2;--accent-hover:#4752c4;--green:#23a55a;--yellow:#f0b232;--red:#da373c;--border:rgba(255,255,255,.08)}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-stage);color:var(--text-primary);font-family:"gg sans","Noto Sans JP","Hiragino Kaku Gothic ProN",sans-serif;-webkit-font-smoothing:antialiased}
+  .app{display:grid;grid-template-columns:270px 1fr 310px;height:100dvh;overflow:hidden}
+  .sidebar{background:var(--bg-sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+  .server-header{height:48px;padding:0 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);font-weight:700;font-size:15px}
+  .badge{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(88,101,242,.2);color:#9ba4ff;font-weight:600}
+  .sidebar-scroll{padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;flex:1}
+  .section-title{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--text-muted);text-transform:uppercase;margin-bottom:6px}
+  .panel{background:var(--bg-control);border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px}
+  .row-wrap{display:flex;flex-wrap:wrap;gap:6px}
+  label.field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text-secondary)}
+  label.inline{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer}
+  select,input[type=number],input[type=text]{background:var(--bg-server);color:var(--text-primary);border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-size:13px;outline:none}
+  select:focus,input:focus{border-color:var(--accent)}
+  input[type=range]{accent-color:var(--accent);cursor:pointer}
+  button{font-family:inherit;border:none;border-radius:6px;background:var(--bg-elevated);color:var(--text-primary);padding:8px 11px;font-size:13px;font-weight:600;cursor:pointer;transition:background .12s,transform .08s;-webkit-tap-highlight-color:transparent}
+  button:hover:not(:disabled){background:#4e5058}button:active:not(:disabled){transform:scale(.97)}button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent)}button.primary:hover:not(:disabled){background:var(--accent-hover)}
+  button.glow-btn{background:var(--yellow);color:#1e1f22}
+  .meter{width:100%;height:8px;background:var(--bg-server);border-radius:999px;overflow:hidden}
+  .meter-fill{height:100%;width:0;background:var(--text-muted);transition:width .08s linear}.meter-fill.active{background:var(--green)}
+  .stage{display:flex;flex-direction:column;min-height:0;background:radial-gradient(circle at 50% 45%,#383b42 0%,var(--bg-stage) 70%)}
+  .stage-header{min-height:48px;padding:8px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;flex-wrap:wrap}
+  .stage-header .meta{color:var(--text-secondary)}
+  .stage-body{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:12px;overflow-y:auto}
+  .radar-shell{position:relative;width:min(62dvh,420px);aspect-ratio:1;border-radius:50%;padding:6px;background:var(--bg-control);border:2px solid var(--border);box-shadow:0 16px 40px rgba(0,0,0,.35);transition:box-shadow .15s,border-color .15s}
+  body.glowing .radar-shell{border-color:var(--yellow);box-shadow:0 0 0 6px rgba(240,178,50,.35),0 0 42px rgba(240,178,50,.55)}
+  #radar{width:100%;height:100%;border-radius:50%;display:block;cursor:grab;touch-action:none;background:#1e1f22}
+  #radar:active{cursor:grabbing}
+  .view-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;background:rgba(30,31,34,.85);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font-size:12px}
+  .bottom-dock{background:var(--bg-control);border-top:1px solid var(--border);padding:12px 16px;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+  .dock-btn{min-width:96px;height:44px;border-radius:10px}
+  .rightbar{background:var(--bg-sidebar);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+  .right-section{padding:12px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+  #peers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto}
+  #peers li{background:var(--bg-control);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px}
+  #peers button{margin-left:8px;padding:4px 8px;font-size:11px}
+  .peer-meter{display:inline-block;width:68px;height:6px;margin-left:8px;background:var(--bg-server);border-radius:999px;overflow:hidden;vertical-align:middle}
+  .peer-meter-fill{height:100%;background:var(--green)}
+  #log{flex:1;min-height:80px;overflow-y:auto;padding:10px 12px;font-size:12px;color:var(--text-secondary);display:flex;flex-direction:column;gap:4px}
+  .status-text{font-size:12px;color:var(--text-secondary)}
+  .mobile-tabs{display:none}
+  @media(max-width:980px){
+    .app{grid-template-columns:1fr;grid-template-rows:1fr auto}
+    .sidebar,.rightbar{display:none;border:none}
+    body.tab-left .sidebar{display:flex}body.tab-right .rightbar{display:flex}
+    body.tab-left .stage,body.tab-right .stage{display:none}
+    .mobile-tabs{display:grid;grid-template-columns:repeat(3,1fr);background:var(--bg-server);border-top:1px solid var(--border)}
+    .mobile-tabs button{border-radius:0;background:transparent;padding:11px 6px;font-size:12px}
+    .mobile-tabs button.active{background:var(--bg-elevated);color:#fff}
+    .radar-shell{width:min(82vw,340px)}
   }
 </style>
 </head>
 <body>
-  <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版15（相手の向きが見える）</div>
-  <canvas id="radar" width="360" height="360"></canvas>
-  <div class="controls">
-    <button id="viewLeftButton" type="button">◀ 左回転</button>
-    <label>視点 <input id="viewAngle" type="range" min="0" max="359" step="1" value="0" style="width:130px"> <span id="viewAngleLabel">0°</span></label>
-    <button id="viewRightButton" type="button">右回転 ▶</button>
-  </div>
-  <div>レーダーをドラッグしても視点を回せます（上が正面）</div>
-  <div class="controls">
-    <button id="leftTestButton" type="button">左で鳴らす</button>
-    <button id="rightTestButton" type="button">右で鳴らす</button>
-    <button id="voiceDirectionButton" type="button">声の向き: 全方向</button>
-  </div>
-  <button id="glowButton" type="button">発光</button>
-  <div class="controls">
-    <button id="audioButton" type="button">音声開始</button>
-    <button id="micButton" type="button" disabled>マイクOFF</button>
-    <button id="muteAllButton" type="button" disabled>全体ミュート</button>
-    <button id="testToneButton" type="button">テスト音声を流す</button>
-    <button id="admissionButton" type="button">入室受付: 開</button>
-    <button id="optimizeButton" type="button">通信最適化</button>
-  </div>
-  <div class="controls">
-    <label>マイク <select id="micSelect"><option value="">既定</option></select></label>
-    <label>距離帯 <input id="bandNear" type="number" min="1" max="39" value="5" style="width:3.5em">m以内 /
-    <input id="bandFar" type="number" min="2" max="40" value="15" style="width:3.5em">m以内</label>
-  </div>
-  <div id="optimizeResult"></div>
-  <div class="controls">
-    <input id="speechText" type="text" maxlength="100" placeholder="合成音声で送る文字" style="font-size:15px;padding:10px;border:1px solid #ccc;border-radius:999px;width:min(60vw,280px)">
-    <button id="speechButton" type="button">声で送る</button>
-    <button id="ttsTestButton" type="button">合成音声テスト</button>
-  </div>
-  <div class="controls">
-    <label>声 <select id="voiceSelect"><option value="">既定の声</option></select></label>
-    <label>速さ <input id="speechRate" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
-    <label>高さ <input id="speechPitch" type="range" min="0.5" max="1.5" step="0.1" value="1"></label>
-    <label><input id="speechSelf" type="checkbox"> 自分も聞く</label>
-  </div>
-  <div id="micMeterLabel">マイクレベル: 未開始</div>
-  <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
-  <div id="stats">接続待機中...</div>
-  <ul id="peers"></ul>
-  <div id="log"></div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="server-header"><span># 0#1 空間レーダー</span><span class="badge">P2P</span></div>
+    <div class="sidebar-scroll">
+      <div><div class="section-title">ボイス＆定位</div><div class="panel">
+        <div class="row-wrap"><button id="leftTestButton" type="button">左で鳴らす</button><button id="rightTestButton" type="button">右で鳴らす</button></div>
+        <button id="voiceDirectionButton" type="button">声の向き: 全方向</button>
+        <label class="field">マイク入力<select id="micSelect"><option value="">既定</option></select></label>
+        <label class="field">距離帯 (Near / Far)<span class="row-wrap" style="align-items:center"><input id="bandNear" type="number" min="1" max="39" value="5" style="width:64px"><span>m /</span><input id="bandFar" type="number" min="2" max="40" value="15" style="width:64px"><span>m</span></span></label>
+        <div id="micMeterLabel" class="status-text">マイクレベル: 未開始</div>
+        <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
+      </div></div>
+      <div><div class="section-title">ルーム管理</div><div class="panel">
+        <button id="admissionButton" type="button">入室受付: 開</button>
+        <button id="optimizeButton" type="button">通信最適化</button>
+        <div id="optimizeResult" class="status-text"></div>
+      </div></div>
+    </div>
+  </aside>
+  <main class="stage">
+    <header class="stage-header"><strong id="version">版16（Discord風UI）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <div class="stage-body">
+      <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
+      <div class="view-bar">
+        <button id="viewLeftButton" type="button">◀ 左回転</button>
+        <label class="inline">視点 <input id="viewAngle" type="range" min="0" max="359" step="1" value="0" style="width:120px"> <span id="viewAngleLabel">0°</span></label>
+        <button id="viewRightButton" type="button">右回転 ▶</button>
+      </div>
+      <div class="status-text">レーダーをドラッグして視点を回せます（上が正面）</div>
+    </div>
+    <div class="bottom-dock">
+      <button id="audioButton" class="dock-btn primary" type="button">音声開始</button>
+      <button id="micButton" class="dock-btn" type="button" disabled>マイクOFF</button>
+      <button id="muteAllButton" class="dock-btn" type="button" disabled>全体ミュート</button>
+      <button id="glowButton" class="dock-btn glow-btn" type="button">発光</button>
+      <button id="testToneButton" class="dock-btn" type="button">テスト音声を流す</button>
+    </div>
+  </main>
+  <aside class="rightbar">
+    <div class="right-section"><div class="section-title">参加者</div><ul id="peers"></ul></div>
+    <div class="right-section">
+      <div class="section-title">合成音声（TTS）</div>
+      <div class="row-wrap"><input id="speechText" type="text" maxlength="100" placeholder="読み上げる文字" style="flex:1;min-width:140px"><button id="speechButton" class="primary" type="button">声で送る</button></div>
+      <div class="row-wrap"><button id="ttsTestButton" type="button">合成音声テスト</button><label class="inline"><input id="speechSelf" type="checkbox"> 自分も聞く</label></div>
+      <label class="field">声<select id="voiceSelect"><option value="">既定の声</option></select></label>
+      <div class="row-wrap" style="justify-content:space-between">
+        <label class="inline">速さ <input id="speechRate" type="range" min="0.5" max="1.5" step="0.1" value="1" style="width:76px"></label>
+        <label class="inline">高さ <input id="speechPitch" type="range" min="0.5" max="1.5" step="0.1" value="1" style="width:76px"></label>
+      </div>
+    </div>
+    <div class="section-title" style="padding:10px 12px 0;margin:0">イベントログ</div>
+    <div id="log"></div>
+  </aside>
+</div>
+<nav class="mobile-tabs" aria-label="画面切替">
+  <button type="button" data-tab="left">設定</button>
+  <button type="button" class="active" data-tab="stage">レーダー</button>
+  <button type="button" data-tab="right">参加者・TTS</button>
+</nav>
 
   <script type="module">
     import { joinRoom } from 'https://esm.run/trystero';
+
+    document.querySelectorAll('.mobile-tabs button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.body.classList.remove('tab-left', 'tab-right');
+        if (btn.dataset.tab === 'left') document.body.classList.add('tab-left');
+        if (btn.dataset.tab === 'right') document.body.classList.add('tab-right');
+        document.querySelectorAll('.mobile-tabs button').forEach((b) =>
+          b.classList.toggle('active', b === btn));
+      });
+    });
 
     const logEl = document.getElementById('log');
     const statsEl = document.getElementById('stats');
@@ -1033,9 +1034,17 @@
       const maxR = W / 2 - 24;
       ctx.clearRect(0, 0, W, W);
 
+      // 正面コーン
+      ctx.fillStyle = 'rgba(88,101,242,0.14)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, maxR, -Math.PI * 0.72, -Math.PI * 0.28);
+      ctx.closePath();
+      ctx.fill();
+
       // 距離リング 1m / 3m / 10m / 30m
-      ctx.strokeStyle = '#ccc';
-      ctx.fillStyle = '#888';
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.fillStyle = '#80848e';
       ctx.font = '11px sans-serif';
       for (const d of [1, 3, 10, 30]) {
         const r = radiusOf(d, maxR);
@@ -1052,8 +1061,8 @@
                    cy + Math.sin(northA) * (maxR + 12) + 4);
 
       // 自分（中心の三角。頂点が正面＝上）
-      drawTriangle(cx, cy, 11, -Math.PI / 2, '#333');
-      ctx.fillStyle = '#333';
+      drawTriangle(cx, cy, 11, -Math.PI / 2, '#5865f2');
+      ctx.fillStyle = '#f2f3f5';
       ctx.fillText(selfNumber === null ? '自分' : `自分 #${selfNumber}`, cx + 12, cy + 4);
 
       // 相手: 方向は固定、半径はその人の距離
@@ -1069,8 +1078,8 @@
         const tip = peer.viewDeg == null
           ? a
           : screenAngleOf(((peer.viewDeg - 90) * Math.PI) / 180);
-        drawTriangle(x, y, glowing ? 16 : 11, tip, glowing ? '#f5b301' : '#4a90d9');
-        ctx.fillStyle = '#333';
+        drawTriangle(x, y, glowing ? 16 : 11, tip, glowing ? '#f0b232' : '#23a55a');
+        ctx.fillStyle = '#f2f3f5';
         ctx.fillText(
           `#${peer.number ?? '?'} ${peer.distance.toFixed(2)}m`,
           x + 12,
