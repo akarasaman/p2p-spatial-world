@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版11（音に左右の空間）</div>
+  <div id="version">版12（左右差を強く）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <div class="controls">
     <button id="viewLeftButton" type="button">◀ 左回転</button>
@@ -93,6 +93,10 @@
     <button id="viewRightButton" type="button">右回転 ▶</button>
   </div>
   <div>レーダーをドラッグしても視点を回せます（上が正面）</div>
+  <div class="controls">
+    <button id="leftTestButton" type="button">左で鳴らす</button>
+    <button id="rightTestButton" type="button">右で鳴らす</button>
+  </div>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
     <button id="audioButton" type="button">音声開始</button>
@@ -156,6 +160,8 @@
     const viewAngleLabel = document.getElementById('viewAngleLabel');
     const viewLeftButton = document.getElementById('viewLeftButton');
     const viewRightButton = document.getElementById('viewRightButton');
+    const leftTestButton = document.getElementById('leftTestButton');
+    const rightTestButton = document.getElementById('rightTestButton');
     const ctx = canvas.getContext('2d');
 
     const addLog = (msg) => {
@@ -296,17 +302,17 @@
       const a = angleOf(userId, peer || {});
       const d = Math.min(Math.max(peer?.distance ?? 3, 0.5), 40);
       const rel = a - facingRad();
-      panner.positionX.value = Math.sin(rel) * d;
-      panner.positionZ.value = -Math.cos(rel) * d;
+      panner.positionX.value = Math.sin(rel);
+      panner.positionZ.value = -Math.cos(rel);
       const stereo = audioCtx.createStereoPanner();
-      stereo.pan.value = Math.max(-0.9, Math.min(0.9, panOf(a) * 0.9));
+      stereo.pan.value = Math.max(-1, Math.min(1, panOf(a)));
       osc.connect(gain).connect(panner).connect(stereo).connect(masterGain);
       const t = audioCtx.currentTime;
-      gain.gain.setValueAtTime(0.25, t);
-      gain.gain.setValueAtTime(0.25, t + 0.25);
+      gain.gain.setValueAtTime(0.4, t);
+      gain.gain.setValueAtTime(0.4, t + 0.25);
       gain.gain.setValueAtTime(0, t + 0.3);
-      gain.gain.setValueAtTime(0.25, t + 0.45);
-      gain.gain.setValueAtTime(0.25, t + 0.7);
+      gain.gain.setValueAtTime(0.4, t + 0.45);
+      gain.gain.setValueAtTime(0.4, t + 0.7);
       gain.gain.setValueAtTime(0, t + 0.75);
       osc.start(t);
       osc.stop(t + 0.8);
@@ -412,7 +418,7 @@
         osc.type = 'sine';
         osc.frequency.value = 880;
         const cueGain = audioCtx.createGain();
-        cueGain.gain.value = 0.12 * volume + 0.03;
+        cueGain.gain.value = 0.35 * volume + 0.1;
         const cuePanner = audioCtx.createPanner();
         cuePanner.panningModel = 'HRTF';
         cuePanner.distanceModel = 'inverse';
@@ -420,15 +426,21 @@
         cuePanner.maxDistance = 40;
         const rel = angleOf(userId, peer || {}) - facingRad();
         const d = Math.min(Math.max(distance, 0.5), 40);
-        cuePanner.positionX.value = Math.sin(rel) * d;
-        cuePanner.positionZ.value = -Math.cos(rel) * d;
+        cuePanner.positionX.value = Math.sin(rel);
+        cuePanner.positionZ.value = -Math.cos(rel);
         const cueStereo = audioCtx.createStereoPanner();
-        cueStereo.pan.value = Math.max(-0.9, Math.min(0.9, panOf(angleOf(userId, peer || {})) * 0.9));
+        cueStereo.pan.value = Math.max(-1, Math.min(1, panOf(angleOf(userId, peer || {}))));
         osc.connect(cueGain).connect(cuePanner).connect(cueStereo).connect(masterGain);
         const t = audioCtx.currentTime;
+        cueGain.gain.setValueAtTime(cueGain.gain.value, t);
+        cueGain.gain.setValueAtTime(cueGain.gain.value, t + 0.18);
+        cueGain.gain.setValueAtTime(0, t + 0.22);
+        cueGain.gain.setValueAtTime(0.35 * volume + 0.1, t + 0.32);
+        cueGain.gain.setValueAtTime(0.35 * volume + 0.1, t + 0.5);
+        cueGain.gain.setValueAtTime(0, t + 0.55);
         osc.start(t);
-        osc.stop(t + 0.15);
-        setTimeout(() => speakText(text, { ...data, volume }), 220);
+        osc.stop(t + 0.6);
+        setTimeout(() => speakText(text, { ...data, volume }), 650);
       } else {
         speakText(text, { ...data, volume });
       }
@@ -1063,11 +1075,31 @@
           node.panner.positionZ.setTargetAtTime(z, t, 0.1);
           if (node.stereo) {
             node.stereo.pan.setTargetAtTime(
-              Math.max(-0.9, Math.min(0.9, panOf(angleOf(userId, peer)) * 0.9)), t, 0.1);
+              Math.max(-1, Math.min(1, panOf(angleOf(userId, peer)))), t, 0.1);
           }
         }
       }
     }
+    const playSideTest = (pan) => {
+      if (!audioCtx || audioCtx.state !== 'running') {
+        addLog('左右テスト: 先に「音声開始」を押してください');
+        return;
+      }
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = 660;
+      const g = audioCtx.createGain();
+      g.gain.value = 0.35;
+      const stereo = audioCtx.createStereoPanner();
+      stereo.pan.value = pan;
+      osc.connect(g).connect(stereo).connect(masterGain);
+      const t = audioCtx.currentTime;
+      osc.start(t);
+      osc.stop(t + 0.6);
+      addLog(pan < 0 ? '左右テスト: 左で鳴らした' : '左右テスト: 右で鳴らした');
+    };
+    leftTestButton.addEventListener('click', () => playSideTest(-1));
+    rightTestButton.addEventListener('click', () => playSideTest(1));
     setInterval(render, 500);
     setViewDeg(viewDeg);
   </script>
