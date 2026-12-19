@@ -85,7 +85,7 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">版13（左右を手動チャンネル分け）</div>
+  <div id="version">版14（声の向き切替）</div>
   <canvas id="radar" width="360" height="360"></canvas>
   <div class="controls">
     <button id="viewLeftButton" type="button">◀ 左回転</button>
@@ -96,6 +96,7 @@
   <div class="controls">
     <button id="leftTestButton" type="button">左で鳴らす</button>
     <button id="rightTestButton" type="button">右で鳴らす</button>
+    <button id="voiceDirectionButton" type="button">声の向き: 全方向</button>
   </div>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
@@ -162,6 +163,7 @@
     const viewRightButton = document.getElementById('viewRightButton');
     const leftTestButton = document.getElementById('leftTestButton');
     const rightTestButton = document.getElementById('rightTestButton');
+    const voiceDirectionButton = document.getElementById('voiceDirectionButton');
     const ctx = canvas.getContext('2d');
 
     const addLog = (msg) => {
@@ -187,6 +189,8 @@
     bandFarInput.value = bandFar;
     const audioLayer = new Set(); // 音声接続する近い相手（最大8人、ヒステリシス付き）
     let pingIntervalMs = 2000;
+    let voiceDirectional = localStorage.getItem('voiceDirectional') === '1';
+    let currentViewDeg = ((Number(localStorage.getItem('viewDeg')) || 0) % 360 + 360) % 360;
     let audioBitrateCap = 64000;
 
     // 相手ごとの状態。距離は人ごとに個別に測る（ここが核）
@@ -206,7 +210,7 @@
 
     const announce = (target) => {
       if (selfNumber === null) return;
-      const data = { number: selfNumber, coord: selfCoord };
+      const data = { number: selfNumber, coord: selfCoord, viewDeg: currentViewDeg, voiceDirectional };
       if (target) profile.send(data, { target });
       else profile.send(data);
     };
@@ -238,6 +242,8 @@
       const peer = peers.get(userId) || {};
       peer.number = data.number;
       peer.coord = data.coord;
+      peer.viewDeg = data.viewDeg;
+      peer.voiceDirectional = data.voiceDirectional;
       peers.set(userId, peer);
       // 番号競合: peerIdの小さい方を優先し、負けたら選び直す
       if (
@@ -308,11 +314,11 @@
       osc.connect(gain).connect(panner).connect(stereo.input);
       stereo.output.connect(masterGain);
       const t = audioCtx.currentTime;
-      gain.gain.setValueAtTime(0.4, t);
-      gain.gain.setValueAtTime(0.4, t + 0.25);
+      gain.gain.setValueAtTime(0.4 * voiceFactorOf(userId, peer), t);
+      gain.gain.setValueAtTime(0.4 * voiceFactorOf(userId, peer), t + 0.25);
       gain.gain.setValueAtTime(0, t + 0.3);
-      gain.gain.setValueAtTime(0.4, t + 0.45);
-      gain.gain.setValueAtTime(0.4, t + 0.7);
+      gain.gain.setValueAtTime(0.4 * voiceFactorOf(userId, peer), t + 0.45);
+      gain.gain.setValueAtTime(0.4 * voiceFactorOf(userId, peer), t + 0.7);
       gain.gain.setValueAtTime(0, t + 0.75);
       osc.start(t);
       osc.stop(t + 0.8);
@@ -400,7 +406,7 @@
       const text = String(data.text || '').slice(0, 100);
       if (!text) return;
       const distance = peer?.distance ?? 5;
-      const volume = 1 / (1 + distance / 5); // 近い人は大きく、遠い人は小さく
+      const volume = (1 / (1 + distance / 5)) * voiceFactorOf(userId, peer); // 距離×声の向き
       addLog(
         `相手(${peer?.number ?? userId.slice(0, 5)})の合成音声` +
         `（${distance.toFixed(1)}m / 音量${volume.toFixed(2)}）: 「${text}」`
@@ -931,7 +937,7 @@
       Math.sqrt(Math.min(distance, 40) / 40) * maxR;
 
     // 視点: 平面に対して360°回せる。0°=北向き、時計回り。上が正面
-    let viewDeg = ((Number(localStorage.getItem('viewDeg')) || 0) % 360 + 360) % 360;
+    let viewDeg = currentViewDeg;
     const facingRad = () => ((viewDeg - 90) * Math.PI) / 180;
     const screenAngleOf = (worldAngle) => worldAngle - facingRad() - Math.PI / 2;
     const relativeDegOf = (worldAngle) =>
@@ -946,13 +952,39 @@
       if (pan < -0.35) return '左';
       return '正面';
     };
+    // 相手の声の向き係数: 全方向なら1、向いた方向モードなら正面1・横0.4・後ろ0.2
+    const voiceFactorOf = (userId, peer) => {
+      if (!peer || !peer.voiceDirectional || peer.viewDeg == null) return 1;
+      const senderFacing = ((peer.viewDeg - 90) * Math.PI) / 180;
+      const senderToMe = angleOf(userId, peer) + Math.PI;
+      const cos = Math.cos(senderFacing - senderToMe);
+      return 0.2 + 0.8 * Math.pow((cos + 1) / 2, 2);
+    };
+    let announceTimer = null;
     const setViewDeg = (deg) => {
       viewDeg = ((Math.round(deg) % 360) + 360) % 360;
+      currentViewDeg = viewDeg;
       viewAngleInput.value = viewDeg;
       viewAngleLabel.textContent = `${viewDeg}°`;
       localStorage.setItem('viewDeg', viewDeg);
+      clearTimeout(announceTimer);
+      announceTimer = setTimeout(() => announce(), 300);
       render();
     };
+    const refreshVoiceDirectionButton = () => {
+      voiceDirectionButton.textContent =
+        voiceDirectional ? '声の向き: 向いた方向' : '声の向き: 全方向';
+    };
+    voiceDirectionButton.addEventListener('click', () => {
+      voiceDirectional = !voiceDirectional;
+      localStorage.setItem('voiceDirectional', voiceDirectional ? '1' : '0');
+      refreshVoiceDirectionButton();
+      announce();
+      addLog(voiceDirectional
+        ? '声の向き: 向いた方向に強く届く'
+        : '声の向き: 全方向に届く');
+    });
+    refreshVoiceDirectionButton();
     viewAngleInput.addEventListener('input', () => setViewDeg(Number(viewAngleInput.value)));
     viewLeftButton.addEventListener('click', () => setViewDeg(viewDeg - 15));
     viewRightButton.addEventListener('click', () => setViewDeg(viewDeg + 15));
@@ -1058,7 +1090,9 @@
         else if (!audioLayer.has(userId) && rank <= 7 && audioLayer.size < 8) audioLayer.add(userId);
       });
       for (const [userId, node] of peerAudio) {
-        node.gain.gain.value = mutedPeers.has(userId) || !audioLayer.has(userId) ? 0 : 1;
+        node.gain.gain.value = mutedPeers.has(userId) || !audioLayer.has(userId)
+          ? 0
+          : voiceFactorOf(userId, peers.get(userId));
       }
       peersEl.replaceChildren(
         ...list.map(([userId, p]) => {
