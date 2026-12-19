@@ -85,8 +85,14 @@
 </head>
 <body>
   <h3>部屋: 0#1 空間レーダー試作</h3>
-  <div id="version">合成音声 版9（タップでの自動再開もやめた）</div>
+  <div id="version">版10（三角アイコン＋視点360°）</div>
   <canvas id="radar" width="360" height="360"></canvas>
+  <div class="controls">
+    <button id="viewLeftButton" type="button">◀ 左回転</button>
+    <label>視点 <input id="viewAngle" type="range" min="0" max="359" step="1" value="0" style="width:130px"> <span id="viewAngleLabel">0°</span></label>
+    <button id="viewRightButton" type="button">右回転 ▶</button>
+  </div>
+  <div>レーダーをドラッグしても視点を回せます（上が正面）</div>
   <button id="glowButton" type="button">発光</button>
   <div class="controls">
     <button id="audioButton" type="button">音声開始</button>
@@ -146,6 +152,10 @@
     const speechSelf = document.getElementById('speechSelf');
     const ttsTestButton = document.getElementById('ttsTestButton');
     const canvas = document.getElementById('radar');
+    const viewAngleInput = document.getElementById('viewAngle');
+    const viewAngleLabel = document.getElementById('viewAngleLabel');
+    const viewLeftButton = document.getElementById('viewLeftButton');
+    const viewRightButton = document.getElementById('viewRightButton');
     const ctx = canvas.getContext('2d');
 
     const addLog = (msg) => {
@@ -285,8 +295,9 @@
       panner.maxDistance = 40;
       const a = angleOf(userId, peer || {});
       const d = Math.min(Math.max(peer?.distance ?? 3, 0.5), 40);
-      panner.positionX.value = Math.cos(a) * d;
-      panner.positionZ.value = Math.sin(a) * d;
+      const rel = a - facingRad();
+      panner.positionX.value = Math.sin(rel) * d;
+      panner.positionZ.value = -Math.cos(rel) * d;
       osc.connect(gain).connect(panner).connect(masterGain);
       const t = audioCtx.currentTime;
       gain.gain.setValueAtTime(0.25, t);
@@ -851,6 +862,58 @@
     const radiusOf = (distance, maxR) =>
       Math.sqrt(Math.min(distance, 40) / 40) * maxR;
 
+    // 視点: 平面に対して360°回せる。0°=北向き、時計回り。上が正面
+    let viewDeg = ((Number(localStorage.getItem('viewDeg')) || 0) % 360 + 360) % 360;
+    const facingRad = () => ((viewDeg - 90) * Math.PI) / 180;
+    const screenAngleOf = (worldAngle) => worldAngle - facingRad() - Math.PI / 2;
+    const relativeDegOf = (worldAngle) =>
+      Math.round((((worldAngle - facingRad()) * 180) / Math.PI + 360) % 360);
+    const setViewDeg = (deg) => {
+      viewDeg = ((Math.round(deg) % 360) + 360) % 360;
+      viewAngleInput.value = viewDeg;
+      viewAngleLabel.textContent = `${viewDeg}°`;
+      localStorage.setItem('viewDeg', viewDeg);
+      render();
+    };
+    viewAngleInput.addEventListener('input', () => setViewDeg(Number(viewAngleInput.value)));
+    viewLeftButton.addEventListener('click', () => setViewDeg(viewDeg - 15));
+    viewRightButton.addEventListener('click', () => setViewDeg(viewDeg + 15));
+    // レーダーをドラッグして視点を回す
+    let dragAngle = null;
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('pointerdown', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      dragAngle = Math.atan2(event.clientY - rect.top - rect.height / 2,
+                             event.clientX - rect.left - rect.width / 2);
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (dragAngle === null) return;
+      const rect = canvas.getBoundingClientRect();
+      const a = Math.atan2(event.clientY - rect.top - rect.height / 2,
+                           event.clientX - rect.left - rect.width / 2);
+      let delta = ((a - dragAngle) * 180) / Math.PI;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      dragAngle = a;
+      setViewDeg(viewDeg - delta); // 世界を掴んで回す感覚
+    });
+    canvas.addEventListener('pointerup', () => { dragAngle = null; });
+    canvas.addEventListener('pointercancel', () => { dragAngle = null; });
+
+    // 三角アイコン（tipAngleの方向に頂点）
+    const drawTriangle = (x, y, size, tipAngle, color) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(tipAngle) * size, y + Math.sin(tipAngle) * size);
+      ctx.lineTo(x + Math.cos(tipAngle + 2.5) * size * 0.75,
+                 y + Math.sin(tipAngle + 2.5) * size * 0.75);
+      ctx.lineTo(x + Math.cos(tipAngle - 2.5) * size * 0.75,
+                 y + Math.sin(tipAngle - 2.5) * size * 0.75);
+      ctx.closePath();
+      ctx.fill();
+    };
+
     function render() {
       const W = canvas.width;
       const cx = W / 2;
@@ -870,30 +933,31 @@
         ctx.fillText(`${d}m`, cx + r * 0.72, cy - r * 0.72);
       }
 
-      // 自分（中心）
+      // 北マーカー（視点を回すと一緒に回る）
+      const northA = screenAngleOf(-Math.PI / 2);
+      ctx.fillStyle = '#c0392b';
+      ctx.fillText('N', cx + Math.cos(northA) * (maxR + 12) - 3,
+                   cy + Math.sin(northA) * (maxR + 12) + 4);
+
+      // 自分（中心の三角。頂点が正面＝上）
+      drawTriangle(cx, cy, 11, -Math.PI / 2, '#333');
       ctx.fillStyle = '#333';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillText(selfNumber === null ? '自分' : `自分 #${selfNumber}`, cx + 9, cy + 4);
+      ctx.fillText(selfNumber === null ? '自分' : `自分 #${selfNumber}`, cx + 12, cy + 4);
 
       // 相手: 方向は固定、半径はその人の距離
       const now = performance.now();
       for (const [userId, peer] of peers) {
         if (peer.distance == null) continue;
-        const a = angleOf(userId, peer);
-        const r = Math.max(radiusOf(peer.distance, maxR), 14);
+        const a = screenAngleOf(angleOf(userId, peer));
+        const r = Math.max(radiusOf(peer.distance, maxR), 16);
         const x = cx + Math.cos(a) * r;
         const y = cy + Math.sin(a) * r;
         const glowing = peer.glowUntil && peer.glowUntil > now;
-        ctx.fillStyle = glowing ? '#f5b301' : '#4a90d9';
-        ctx.beginPath();
-        ctx.arc(x, y, glowing ? 13 : 8, 0, Math.PI * 2);
-        ctx.fill();
+        drawTriangle(x, y, glowing ? 16 : 11, a, glowing ? '#f5b301' : '#4a90d9');
         ctx.fillStyle = '#333';
         ctx.fillText(
           `#${peer.number ?? '?'} ${peer.distance.toFixed(2)}m`,
-          x + 10,
+          x + 12,
           y + 4
         );
       }
@@ -921,10 +985,10 @@
       peersEl.replaceChildren(
         ...list.map(([userId, p]) => {
           const li = document.createElement('li');
-          const deg = Math.round(((angleOf(userId, p) * 180) / Math.PI + 360) % 360);
+          const deg = relativeDegOf(angleOf(userId, p));
           li.textContent =
             `#${p.number ?? '?'} 距離 ${p.distance.toFixed(2)}m` +
-            `（往復 ${p.rttEma.toFixed(1)}ms）方向 ${deg}°` +
+            `（往復 ${p.rttEma.toFixed(1)}ms）正面から ${deg}°` +
             ` 音量レベル ${(p.levelRms || 0).toFixed(3)}` +
             (audioLayer.has(userId) ? ' 音声接続中' : ' 音声待機（遠い）');
           const meter = document.createElement('span');
@@ -949,10 +1013,10 @@
         for (const [userId, node] of peerAudio) {
           const peer = peers.get(userId);
           if (!peer || peer.distance == null) continue;
-          const a = angleOf(userId, peer);
+          const rel = angleOf(userId, peer) - facingRad();
           const d = Math.min(Math.max(peer.distance, 0.5), 40);
-          const x = Math.cos(a) * d;
-          const z = Math.sin(a) * d;
+          const x = Math.sin(rel) * d;
+          const z = -Math.cos(rel) * d;
           const t = audioCtx.currentTime;
           node.panner.positionX.setTargetAtTime(x, t, 0.1);
           node.panner.positionY.setTargetAtTime(0, t, 0.1);
@@ -961,7 +1025,7 @@
       }
     }
     setInterval(render, 500);
-    render();
+    setViewDeg(viewDeg);
   </script>
 </body>
 </html>
