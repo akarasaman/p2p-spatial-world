@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版21（無料リレー）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版22（無料リレー）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -209,7 +209,7 @@
     });
     // 無料TURN: Open Relayのstatic-auth（共有秘密から短期認証情報をその場で計算、アカウント不要）
     const turnCredential = async () => {
-      const username = String(Math.floor(Date.now() / 1000) + 86400);
+      const username = `${Math.floor(Date.now() / 1000) + 86400}:p2p-spatial-world`;
       const key = await crypto.subtle.importKey(
         'raw', new TextEncoder().encode('openrelayprojectsecret'),
         { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
