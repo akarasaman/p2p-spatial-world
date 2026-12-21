@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版23（リレー候補さがし）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版24（無料リレー・MQTT）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -207,91 +207,92 @@
       localStorage.setItem('transportMode', relayOnly ? 'direct' : 'relay');
       location.reload();
     });
-    // 無料TURN: Open Relayのstatic-auth（共有秘密から短期認証情報をその場で計算、アカウント不要）
-    const turnCredential = async () => {
-      const username = `${Math.floor(Date.now() / 1000) + 86400}:p2p-spatial-world`;
-      const key = await crypto.subtle.importKey(
-        'raw', new TextEncoder().encode('openrelayprojectsecret'),
-        { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-      const signature = await crypto.subtle.sign(
-        'HMAC', key, new TextEncoder().encode(username));
-      const credential = btoa(String.fromCharCode(...new Uint8Array(signature)));
-      return { username, credential };
-    };
-    const turnAuth = relayOnly ? await turnCredential() : null;
-    const turnServers = turnAuth ? [{
-      urls: [
-        'turn:staticauth.openrelay.metered.ca:80?transport=udp',
-        'turn:staticauth.openrelay.metered.ca:80?transport=tcp',
-        'turn:staticauth.openrelay.metered.ca:443?transport=tcp',
-        'turns:staticauth.openrelay.metered.ca:443?transport=tcp',
-      ],
-      username: turnAuth.username,
-      credential: turnAuth.credential,
-    }] : [];
-    const room = joinRoom(
-      relayOnly
-        ? {
-            appId: 'p2p-spatial-world-v01',
-            identity: 'none',
-            rtcConfig: { iceServers: [], iceTransportPolicy: 'relay' },
-            turnConfig: turnServers,
-          }
-        : { appId: 'p2p-spatial-world-v01', identity: 'none' },
-      '0#1'
-    );
-    addLog(`一時ID: ${sessionId} / 通信: ${relayOnly ? 'リレーのみ（直接接続には切り替えない）' : '直接'}`);
-    if (typeof room.onJoinError === 'function') {
-      room.onJoinError((error) => addLog(`接続エラー: ${error?.message || error}`));
-    }
-    if (typeof room.onError === 'function') {
-      room.onError((error) => addLog(`エラー: ${error?.message || error?.code || error}`));
-    }
-    // TURN自己診断: 無料で使えるリレー候補を順に試す
-    if (relayOnly) {
-      const probe = async (label, iceServers) => {
+    // 無料リレー: 公開MQTTブローカーをRoom Relayとして使う（アカウント不要・完全無料）。
+    // 相手とは直接接続しないので、相手にIPは見えない。ブローカー運営者にはIPが見える。
+    const createRelayRoom = async () => {
+      const mqtt = (await import('https://esm.run/mqtt')).default;
+      const brokers = [
+        'wss://broker.emqx.io:8084/mqtt',
+        'wss://broker.hivemq.com:8884/mqtt',
+        'wss://test.mosquitto.org:8081/mqtt',
+      ];
+      const topic = 'p2p-spatial-world-v01/0-1';
+      const handlers = new Map(); // action -> [fn]
+      const joinHandlers = [];
+      const leaveHandlers = [];
+      const lastSeen = new Map();
+      let client = null;
+      for (const url of brokers) {
         try {
-          const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
-          pc.createDataChannel('diag');
-          let count = 0;
-          pc.onicecandidate = (event) => {
-            if (event.candidate?.candidate?.includes(' typ relay')) count++;
-          };
-          await pc.setLocalDescription(await pc.createOffer());
-          await new Promise((resolve) => {
-            if (pc.iceGatheringState === 'complete') resolve();
-            else {
-              pc.onicegatheringstatechange = () => {
-                if (pc.iceGatheringState === 'complete') resolve();
-              };
-              setTimeout(resolve, 6000);
-            }
+          client = mqtt.connect(url, {
+            clientId: 'psw-' + sessionId + '-' + Math.random().toString(36).slice(2, 8),
+            connectTimeout: 6000,
+            reconnectPeriod: 3000,
           });
-          addLog(`TURN診断 ${label}: リレー候補 ${count}件`);
-          pc.close();
-          return count;
-        } catch (error) {
-          addLog(`TURN診断 ${label}: エラー ${error.message}`);
-          return 0;
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('timeout')), 7000);
+            client.once('connect', () => { clearTimeout(timer); resolve(); });
+            client.once('error', (e) => { clearTimeout(timer); reject(e); });
+          });
+          addLog(`リレー接続: ${url}`);
+          break;
+        } catch {
+          try { client?.end(true); } catch {}
+          client = null;
         }
+      }
+      if (!client) {
+        addLog('リレーに接続できませんでした（直接接続には切り替えない）');
+        client = { publish() {}, subscribe() {}, on() {} };
+      } else {
+        client.subscribe(topic);
+        client.on('message', (t, payload) => {
+          let msg;
+          try { msg = JSON.parse(payload.toString()); } catch { return; }
+          if (!msg || msg.from === sessionId) return;
+          if (msg.target && msg.target !== sessionId) return;
+          const isNew = !lastSeen.has(msg.from);
+          lastSeen.set(msg.from, Date.now());
+          if (isNew) joinHandlers.forEach((fn) => fn({ userId: msg.from }));
+          (handlers.get(msg.action) || []).forEach((fn) => fn(msg.data, { userId: msg.from }));
+        });
+        setInterval(() => {
+          const now = Date.now();
+          for (const [id, seen] of lastSeen) {
+            if (now - seen > 12000) {
+              lastSeen.delete(id);
+              leaveHandlers.forEach((fn) => fn({ userId: id }));
+            }
+          }
+        }, 4000);
+      }
+      return {
+        makeAction(name) {
+          return {
+            send(data, options = {}) {
+              client.publish(topic, JSON.stringify({
+                from: sessionId, action: name, data, target: options.target || null,
+              }));
+            },
+            onMessage(fn) {
+              if (!handlers.has(name)) handlers.set(name, []);
+              handlers.get(name).push(fn);
+            },
+          };
+        },
+        onUserJoin(fn) { joinHandlers.push(fn); },
+        onUserLeave(fn) { leaveHandlers.push(fn); },
+        onPeerStream() {},
+        addStream() { return Promise.resolve(); },
+        getPeers() { return {}; },
+        getSelf() { return Promise.resolve({ userId: sessionId }); },
       };
-      (async () => {
-        await probe('openrelay-static', turnServers);
-        await probe('cloudflare', [{
-          urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:3478?transport=tcp'],
-          username: 'cloudflare', credential: 'cloudflare',
-        }]);
-        await probe('viagenie', [{
-          urls: ['turn:numb.viagenie.ca:3478'],
-          username: 'webrtc@live.com', credential: 'muazkh',
-        }]);
-        await probe('bistri', [{
-          urls: ['turn:turn.bistri.com:80?transport=tcp', 'turn:turn.bistri.com:3478?transport=udp'],
-          username: 'homeo', credential: 'homeo',
-        }]);
-        addLog('TURN診断おわり');
-      })();
-    }
+    };
+    const room = relayOnly
+      ? await createRelayRoom()
+      : joinRoom({ appId: 'p2p-spatial-world-v01', identity: 'none' }, '0#1');
+    addLog(`一時ID: ${sessionId} / 通信: ${relayOnly ? 'リレーのみ（直接接続には切り替えない）' : '直接'}`);
+
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
     const glow = room.makeAction('glow');
@@ -328,6 +329,7 @@
       render();
     }, 1200);
 
+    setInterval(() => announce(), 3000);
     profile.onMessage((data, { userId }) => {
       if (rejectedPeers.has(userId)) return;
       const peer = peers.get(userId) || {};
