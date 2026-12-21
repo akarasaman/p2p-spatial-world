@@ -74,6 +74,7 @@
         <div class="meter"><div id="micMeterFill" class="meter-fill"></div></div>
       </div></div>
       <div><div class="section-title">ルーム管理</div><div class="panel">
+        <button id="transportButton" type="button">通信: リレーのみ</button>
         <button id="admissionButton" type="button">入室受付: 開</button>
         <button id="optimizeButton" type="button">通信最適化</button>
         <div id="optimizeResult" class="status-text"></div>
@@ -81,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版18（Discord風UI）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版19（リレー経由・匿名性優先）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -145,6 +146,7 @@
     const micMeterFill = document.getElementById('micMeterFill');
     const testToneButton = document.getElementById('testToneButton');
     const admissionButton = document.getElementById('admissionButton');
+    const transportButton = document.getElementById('transportButton');
     const optimizeButton = document.getElementById('optimizeButton');
     const optimizeResult = document.getElementById('optimizeResult');
     const micSelect = document.getElementById('micSelect');
@@ -197,10 +199,34 @@
     // 相手ごとの状態。距離は人ごとに個別に測る（ここが核）
     const peers = new Map(); // userId -> {number, coord, rttEma, distance, glowUntil}
 
+    // 匿名性優先: 既定はTURNリレーのみ（相手に直接IPを見せない）。失敗しても直接接続に切り替えない
+    const relayOnly = localStorage.getItem('transportMode') !== 'direct';
+    const sessionId = 'S-' + Math.random().toString(36).slice(2, 6);
+    transportButton.textContent = relayOnly ? '通信: リレーのみ' : '通信: 直接';
+    transportButton.addEventListener('click', () => {
+      localStorage.setItem('transportMode', relayOnly ? 'direct' : 'relay');
+      location.reload();
+    });
     const room = joinRoom(
-      { appId: 'p2p-spatial-world-v01', identity: 'none' },
+      relayOnly
+        ? {
+            appId: 'p2p-spatial-world-v01',
+            identity: 'none',
+            rtcConfig: { iceServers: [], iceTransportPolicy: 'relay' },
+            turnConfig: [{
+              urls: [
+                'turn:openrelay.metered.ca:80',
+                'turn:openrelay.metered.ca:443',
+                'turns:openrelay.metered.ca:443?transport=tcp',
+              ],
+              username: 'openrelayproject',
+              credential: 'openrelayproject',
+            }],
+          }
+        : { appId: 'p2p-spatial-world-v01', identity: 'none' },
       '0#1'
     );
+    addLog(`一時ID: ${sessionId} / 通信: ${relayOnly ? 'リレーのみ（直接接続には切り替えない）' : '直接'}`);
 
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
@@ -211,7 +237,7 @@
 
     const announce = (target) => {
       if (selfNumber === null) return;
-      const data = { number: selfNumber, coord: selfCoord, viewDeg: currentViewDeg, voiceDirectional };
+      const data = { number: selfNumber, coord: selfCoord, viewDeg: currentViewDeg, voiceDirectional, sessionId };
       if (target) profile.send(data, { target });
       else profile.send(data);
     };
@@ -864,6 +890,28 @@
       clearInterval(pingTimer);
       pingTimer = setInterval(sendPings, ms);
     };
+
+    // 接続経路の確認（relayなら相手に直接IPが見えていない）
+    const loggedPaths = new Set();
+    setInterval(async () => {
+      let pcs;
+      try { pcs = room.getPeers(); } catch { return; }
+      for (const [userId, pc] of Object.entries(pcs || {})) {
+        if (loggedPaths.has(userId) || !pc?.getStats) continue;
+        try {
+          const report = await pc.getStats();
+          let pair = null;
+          report.forEach((stat) => {
+            if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.nominated) pair = stat;
+          });
+          if (!pair) continue;
+          const local = report.get(pair.localCandidateId);
+          const remote = report.get(pair.remoteCandidateId);
+          loggedPaths.add(userId);
+          addLog(`接続経路: local=${local?.candidateType ?? '?'} remote=${remote?.candidateType ?? '?'}`);
+        } catch { /* 無視 */ }
+      }
+    }, 2000);
 
     room.onUserJoin(({ userId }) => {
       if (!admissionOpen) {
