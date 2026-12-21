@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版19（リレー経由・匿名性優先）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版20（リレー診断）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -215,8 +215,10 @@
             rtcConfig: { iceServers: [], iceTransportPolicy: 'relay' },
             turnConfig: [{
               urls: [
-                'turn:openrelay.metered.ca:80',
-                'turn:openrelay.metered.ca:443',
+                'turn:openrelay.metered.ca:80?transport=udp',
+                'turn:openrelay.metered.ca:80?transport=tcp',
+                'turn:openrelay.metered.ca:443?transport=udp',
+                'turn:openrelay.metered.ca:443?transport=tcp',
                 'turns:openrelay.metered.ca:443?transport=tcp',
               ],
               username: 'openrelayproject',
@@ -227,6 +229,50 @@
       '0#1'
     );
     addLog(`一時ID: ${sessionId} / 通信: ${relayOnly ? 'リレーのみ（直接接続には切り替えない）' : '直接'}`);
+    if (typeof room.onJoinError === 'function') {
+      room.onJoinError((error) => addLog(`接続エラー: ${error?.message || error}`));
+    }
+    if (typeof room.onError === 'function') {
+      room.onError((error) => addLog(`エラー: ${error?.message || error?.code || error}`));
+    }
+    // TURN自己診断: リレー候補が取れるか確認する
+    if (relayOnly) {
+      (async () => {
+        try {
+          const pc = new RTCPeerConnection({
+            iceServers: [{
+              urls: [
+                'turn:openrelay.metered.ca:80?transport=udp',
+                'turn:openrelay.metered.ca:443?transport=tcp',
+                'turns:openrelay.metered.ca:443?transport=tcp',
+              ],
+              username: 'openrelayproject',
+              credential: 'openrelayproject',
+            }],
+            iceTransportPolicy: 'relay',
+          });
+          pc.createDataChannel('diag');
+          let relayCount = 0;
+          pc.onicecandidate = (event) => {
+            if (event.candidate?.candidate?.includes(' typ relay')) relayCount++;
+          };
+          await pc.setLocalDescription(await pc.createOffer());
+          await new Promise((resolve) => {
+            if (pc.iceGatheringState === 'complete') resolve();
+            else {
+              pc.onicegatheringstatechange = () => {
+                if (pc.iceGatheringState === 'complete') resolve();
+              };
+              setTimeout(resolve, 8000);
+            }
+          });
+          addLog(`TURN診断: リレー候補 ${relayCount}件${relayCount ? '' : '（TURNに接続できていません）'}`);
+          pc.close();
+        } catch (error) {
+          addLog(`TURN診断エラー: ${error.message}`);
+        }
+      })();
+    }
 
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
