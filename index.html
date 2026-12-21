@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版22（無料リレー）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版23（リレー候補さがし）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -247,18 +247,15 @@
     if (typeof room.onError === 'function') {
       room.onError((error) => addLog(`エラー: ${error?.message || error?.code || error}`));
     }
-    // TURN自己診断: リレー候補が取れるか確認する
+    // TURN自己診断: 無料で使えるリレー候補を順に試す
     if (relayOnly) {
-      (async () => {
+      const probe = async (label, iceServers) => {
         try {
-          const pc = new RTCPeerConnection({
-            iceServers: turnServers,
-            iceTransportPolicy: 'relay',
-          });
+          const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
           pc.createDataChannel('diag');
-          let relayCount = 0;
+          let count = 0;
           pc.onicecandidate = (event) => {
-            if (event.candidate?.candidate?.includes(' typ relay')) relayCount++;
+            if (event.candidate?.candidate?.includes(' typ relay')) count++;
           };
           await pc.setLocalDescription(await pc.createOffer());
           await new Promise((resolve) => {
@@ -267,17 +264,34 @@
               pc.onicegatheringstatechange = () => {
                 if (pc.iceGatheringState === 'complete') resolve();
               };
-              setTimeout(resolve, 8000);
+              setTimeout(resolve, 6000);
             }
           });
-          addLog(`TURN診断: リレー候補 ${relayCount}件${relayCount ? '' : '（TURNに接続できていません）'}`);
+          addLog(`TURN診断 ${label}: リレー候補 ${count}件`);
           pc.close();
+          return count;
         } catch (error) {
-          addLog(`TURN診断エラー: ${error.message}`);
+          addLog(`TURN診断 ${label}: エラー ${error.message}`);
+          return 0;
         }
+      };
+      (async () => {
+        await probe('openrelay-static', turnServers);
+        await probe('cloudflare', [{
+          urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:3478?transport=tcp'],
+          username: 'cloudflare', credential: 'cloudflare',
+        }]);
+        await probe('viagenie', [{
+          urls: ['turn:numb.viagenie.ca:3478'],
+          username: 'webrtc@live.com', credential: 'muazkh',
+        }]);
+        await probe('bistri', [{
+          urls: ['turn:turn.bistri.com:80?transport=tcp', 'turn:turn.bistri.com:3478?transport=udp'],
+          username: 'homeo', credential: 'homeo',
+        }]);
+        addLog('TURN診断おわり');
       })();
     }
-
     const ping = room.makeAction('ping');
     const pong = room.makeAction('pong');
     const glow = room.makeAction('glow');
