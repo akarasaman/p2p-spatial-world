@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版20（リレー診断）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版21（無料リレー）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -207,23 +207,35 @@
       localStorage.setItem('transportMode', relayOnly ? 'direct' : 'relay');
       location.reload();
     });
+    // 無料TURN: Open Relayのstatic-auth（共有秘密から短期認証情報をその場で計算、アカウント不要）
+    const turnCredential = async () => {
+      const username = String(Math.floor(Date.now() / 1000) + 86400);
+      const key = await crypto.subtle.importKey(
+        'raw', new TextEncoder().encode('openrelayprojectsecret'),
+        { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+      const signature = await crypto.subtle.sign(
+        'HMAC', key, new TextEncoder().encode(username));
+      const credential = btoa(String.fromCharCode(...new Uint8Array(signature)));
+      return { username, credential };
+    };
+    const turnAuth = relayOnly ? await turnCredential() : null;
+    const turnServers = turnAuth ? [{
+      urls: [
+        'turn:staticauth.openrelay.metered.ca:80?transport=udp',
+        'turn:staticauth.openrelay.metered.ca:80?transport=tcp',
+        'turn:staticauth.openrelay.metered.ca:443?transport=tcp',
+        'turns:staticauth.openrelay.metered.ca:443?transport=tcp',
+      ],
+      username: turnAuth.username,
+      credential: turnAuth.credential,
+    }] : [];
     const room = joinRoom(
       relayOnly
         ? {
             appId: 'p2p-spatial-world-v01',
             identity: 'none',
             rtcConfig: { iceServers: [], iceTransportPolicy: 'relay' },
-            turnConfig: [{
-              urls: [
-                'turn:openrelay.metered.ca:80?transport=udp',
-                'turn:openrelay.metered.ca:80?transport=tcp',
-                'turn:openrelay.metered.ca:443?transport=udp',
-                'turn:openrelay.metered.ca:443?transport=tcp',
-                'turns:openrelay.metered.ca:443?transport=tcp',
-              ],
-              username: 'openrelayproject',
-              credential: 'openrelayproject',
-            }],
+            turnConfig: turnServers,
           }
         : { appId: 'p2p-spatial-world-v01', identity: 'none' },
       '0#1'
@@ -240,15 +252,7 @@
       (async () => {
         try {
           const pc = new RTCPeerConnection({
-            iceServers: [{
-              urls: [
-                'turn:openrelay.metered.ca:80?transport=udp',
-                'turn:openrelay.metered.ca:443?transport=tcp',
-                'turns:openrelay.metered.ca:443?transport=tcp',
-              ],
-              username: 'openrelayproject',
-              credential: 'openrelayproject',
-            }],
+            iceServers: turnServers,
             iceTransportPolicy: 'relay',
           });
           pc.createDataChannel('diag');
