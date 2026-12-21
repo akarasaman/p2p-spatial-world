@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版24（無料リレー・MQTT）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版25（無料リレー・MQTT診断）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -214,7 +214,8 @@
       const brokers = [
         'wss://broker.emqx.io:8084/mqtt',
         'wss://broker.hivemq.com:8884/mqtt',
-        'wss://test.mosquitto.org:8081/mqtt',
+        'wss://broker.connectmq.com:8084/mqtt',
+        'wss://test.mosquitto.org:8081/',
       ];
       const topic = 'p2p-spatial-world-v01/0-1';
       const handlers = new Map(); // action -> [fn]
@@ -236,7 +237,8 @@
           });
           addLog(`リレー接続: ${url}`);
           break;
-        } catch {
+        } catch (e) {
+          addLog(`リレー候補失敗: ${url} (${e?.message || e})`);
           try { client?.end(true); } catch {}
           client = null;
         }
