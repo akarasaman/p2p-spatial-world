@@ -82,7 +82,7 @@
     </div>
   </aside>
   <main class="stage">
-    <header class="stage-header"><strong id="version">版25（無料リレー・MQTT診断）</strong><span id="stats" class="meta">接続待機中...</span></header>
+    <header class="stage-header"><strong id="version">版26（無料リレー・複数ブローカー同時接続）</strong><span id="stats" class="meta">接続待機中...</span></header>
     <div class="stage-body">
       <div class="radar-shell"><canvas id="radar" width="360" height="360"></canvas></div>
       <div class="view-bar">
@@ -211,70 +211,103 @@
     // 相手とは直接接続しないので、相手にIPは見えない。ブローカー運営者にはIPが見える。
     const createRelayRoom = async () => {
       const mqtt = (await import('https://esm.run/mqtt')).default;
+      // 全ブローカーへ同時接続し、送信は全接続へ、受信はmidで重複除去する。
+      // 1つだけ選ぶ方式だと、別のブローカーに落ちた参加者同士が見えなくなる（部屋が割れる）。
+      // 443番のEclipseを入れることで、非標準ポートを通さない環境（クラウド/VM）からも入れる。
       const brokers = [
         'wss://broker.emqx.io:8084/mqtt',
+        'wss://mqtt.eclipseprojects.io:443/mqtt',
         'wss://broker.hivemq.com:8884/mqtt',
         'wss://broker.connectmq.com:8084/mqtt',
         'wss://test.mosquitto.org:8081/',
       ];
       const topic = 'p2p-spatial-world-v01/0-1';
-      const handlers = new Map(); // action -> [fn]
+      const handlers = new Map();
       const joinHandlers = [];
       const leaveHandlers = [];
       const lastSeen = new Map();
-      let client = null;
-      for (const url of brokers) {
-        try {
-          client = mqtt.connect(url, {
-            clientId: 'psw-' + sessionId + '-' + Math.random().toString(36).slice(2, 8),
-            connectTimeout: 6000,
-            reconnectPeriod: 3000,
-          });
-          await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('timeout')), 7000);
-            client.once('connect', () => { clearTimeout(timer); resolve(); });
-            client.once('error', (e) => { clearTimeout(timer); reject(e); });
-          });
-          addLog(`リレー接続: ${url}`);
-          break;
-        } catch (e) {
-          addLog(`リレー候補失敗: ${url} (${e?.message || e})`);
-          try { client?.end(true); } catch {}
-          client = null;
+      const seenMids = new Map(); // mid -> 受信時刻（重複除去、60秒で掃除）
+      const clients = new Set();
+      const onPayload = (payload) => {
+        let msg;
+        try { msg = JSON.parse(payload.toString()); } catch { return; }
+        if (!msg || msg.from === sessionId) return;
+        if (msg.target && msg.target !== sessionId) return;
+        if (msg.mid) {
+          if (seenMids.has(msg.mid)) return; // 別ブローカー経由の複製
+          seenMids.set(msg.mid, Date.now());
         }
-      }
-      if (!client) {
-        addLog('リレーに接続できませんでした（直接接続には切り替えない）');
-        client = { publish() {}, subscribe() {}, on() {} };
-      } else {
-        client.subscribe(topic);
-        client.on('message', (t, payload) => {
-          let msg;
-          try { msg = JSON.parse(payload.toString()); } catch { return; }
-          if (!msg || msg.from === sessionId) return;
-          if (msg.target && msg.target !== sessionId) return;
-          const isNew = !lastSeen.has(msg.from);
-          lastSeen.set(msg.from, Date.now());
-          if (isNew) joinHandlers.forEach((fn) => fn({ userId: msg.from }));
-          (handlers.get(msg.action) || []).forEach((fn) => fn(msg.data, { userId: msg.from }));
+        const isNew = !lastSeen.has(msg.from);
+        lastSeen.set(msg.from, Date.now());
+        if (isNew) joinHandlers.forEach((fn) => fn({ userId: msg.from }));
+        (handlers.get(msg.action) || []).forEach((fn) => fn(msg.data, { userId: msg.from }));
+      };
+      // 初回失敗で切り捨てない: mqtt.jsの自動再接続に任せ、繋がった時点で参加させる。
+      // (遅いブローカーを7秒で諦めると、その経由の参加者と部屋が割れる)
+      // errorは常時受けておく(未処理errorでページ全体が落ちるのを防ぐ)。
+      // 接続完了は待たない: 死んだブローカーが1つあるだけで部屋の初期化
+      // (ハンドラ登録・番号決定・announce)が最大7秒遅れ、その間の
+      // profile/glowも取りこぼす。繋がったブローカーから順に参加させる。
+      let midCounter = 0;
+      for (const url of brokers) {
+        const client = mqtt.connect(url, {
+          clientId: 'psw-' + sessionId + '-' + Math.random().toString(36).slice(2, 8),
+          connectTimeout: 6000,
+          reconnectPeriod: 3000,
+          // 切断中のpublishをキューしない: 再接続時に古いglow/speech/pingが
+          // 遅れて再生される(重複除去の60秒を過ぎれば二重再生にもなる)。
+          queueQoSZero: false,
         });
-        setInterval(() => {
+        client.on('message', (t, payload) => onPayload(payload));
+        let lastErrorLog = 0;
+        client.on('error', (e) => {
+          // 再接続のたびにerrorが出るため、同じブローカーは60秒に1回だけ記録する。
           const now = Date.now();
-          for (const [id, seen] of lastSeen) {
-            if (now - seen > 12000) {
-              lastSeen.delete(id);
-              leaveHandlers.forEach((fn) => fn({ userId: id }));
-            }
+          if (now - lastErrorLog < 60000) return;
+          lastErrorLog = now;
+          addLog(`リレー候補失敗: ${url} (${e?.message || e})`);
+        });
+        client.on('connect', () => {
+          client.subscribe(topic);
+          if (!clients.has(client)) {
+            clients.add(client);
+            addLog(`リレー接続: ${url}（同時接続 ${clients.size}/${brokers.length}）`);
           }
-        }, 4000);
+        });
       }
+      setTimeout(() => {
+        if (clients.size === 0) {
+          addLog('リレーに接続できませんでした（直接接続には切り替えない、再接続は継続）');
+        } else {
+          addLog(`リレー同時接続: ${clients.size}/${brokers.length} ブローカー`);
+        }
+      }, 7000);
+      setInterval(() => {
+        const now = Date.now();
+        for (const [id, seen] of lastSeen) {
+          if (now - seen > 12000) {
+            lastSeen.delete(id);
+            leaveHandlers.forEach((fn) => fn({ userId: id }));
+          }
+        }
+        for (const [mid, seen] of seenMids) {
+          if (now - seen > 60000) seenMids.delete(mid);
+        }
+      }, 4000);
       return {
         makeAction(name) {
           return {
             send(data, options = {}) {
-              client.publish(topic, JSON.stringify({
-                from: sessionId, action: name, data, target: options.target || null,
-              }));
+              const body = JSON.stringify({
+                from: sessionId, action: name, data,
+                target: options.target || null,
+                // 連番mid: ランダムだと衝突した別メッセージが重複として捨てられる。
+                mid: sessionId + '-' + (++midCounter),
+              });
+              // 接続中のブローカーにだけ送る(切断中へのpublishは古い再生の元)。
+              for (const client of clients) {
+                if (client.connected) client.publish(topic, body);
+              }
             },
             onMessage(fn) {
               if (!handlers.has(name)) handlers.set(name, []);
